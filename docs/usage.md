@@ -319,17 +319,26 @@ and the plugin writes what it resolved. Everything it writes is under
 `<jdk>/build`, ignored by the JDK's git, apart from the index itself.
 
 ```bash
-model build ~/jdk --reindex if-missing \
+model build ~/jdk --reindex if-missing --match-limit 1024 \
   --index-command 'java=/path/to/Model/scripts/openjdk-index.sh {root} {output}'
 ```
+
+`--match-limit 1024` bounds tree-sitter's in-progress query matches, which
+are unbounded by default. The JDK's tests hold a 32,000-term string
+concatenation (`test/langtools/tools/javac/DeepStringConcat.java`) on which
+the unbounded query is quadratic: that one file takes 2 minutes, and the
+whole build 135 s instead of about 15 s. With the SCIP index the limit
+changes nothing in the model (same entities, and the Java relations come
+from SCIP); without an index, it loses 215 of 3.5 million name-resolved
+relations, all in 18 such files.
 
 Measured on the OpenJDK (Valhalla branch, 53,500 Java files of which 15,300 are
 module sources, 16 cores, macOS): from a fresh checkout 2 min 20 s in all,
 of which the index is 2 min (`configure` 1 min, `make gensrc` 30 s, javac
 50 s, aggregate 4 s); re-indexing takes 1 min. The model then has
-3.1 million entities and 2.05 million SCIP relations, and builds in 12.5 s
-without the cache (`--no-cache`), 22 s when it fills the cache, 11 s from
-it. Tests (`test/`) are not module sources: they have tree-sitter entities
+3.1 million entities and 2.05 million SCIP relations, and builds (with
+`--match-limit 1024`) in 12.5 s without the cache (`--no-cache`), 22 s when
+it fills the cache, 11 s from it. Tests (`test/`) are not module sources: they have tree-sitter entities
 only. Environment: `JDK_CONF`, `JDK_CONFIGURE_ARGS` (e.g. `--with-boot-jdk=`),
 `JOBS`, `JAVAC_HEAP`, `SCIP_JAVA_VERSION`, `SKIP_GENSRC=1` (see the script's
 header). On macOS without Xcode's Metal toolchain, `configure` is given a stub

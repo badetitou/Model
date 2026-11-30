@@ -73,6 +73,10 @@ pub struct BuildOptions {
     /// Resolve relations by name in tree-sitter for languages without an
     /// index. Off, such languages give entities only.
     pub syntactic_relations: bool,
+    /// Tree-sitter's bound on in-progress query matches; `None` (default) =
+    /// unbounded. See `ExtractOptions::match_limit`: `Some(1024)` keeps
+    /// very deep expressions (the OpenJDK's tests) from going quadratic.
+    pub match_limit: Option<u32>,
 }
 
 impl Default for BuildOptions {
@@ -86,6 +90,7 @@ impl Default for BuildOptions {
             languages: None,
             scope: None,
             syntactic_relations: true,
+            match_limit: None,
         }
     }
 }
@@ -409,6 +414,7 @@ pub fn build(
             &ExtractOptions {
                 relations: false,
                 languages: Some(grammar_langs.clone()),
+                ..ExtractOptions::default()
             },
         )?
     };
@@ -438,6 +444,7 @@ pub fn build(
         let eo = ExtractOptions {
             relations: !with_index && opts.syntactic_relations,
             languages: Some(langs.clone()),
+            match_limit: opts.match_limit,
         };
         let (set, load, warning) = extract_listed(
             root,

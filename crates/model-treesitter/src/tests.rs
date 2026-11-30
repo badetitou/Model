@@ -908,16 +908,22 @@ fn branch_facts_are_counted_on_methods() {
 
 /// A 20,000-term string concatenation (as the OpenJDK's
 /// `DeepStringConcat.java`) is a 20,000-deep tree: with unbounded in-progress
-/// matches the query is quadratic (minutes); bounded, it is immediate and
-/// the declarations are still found.
+/// matches the query is quadratic (minutes); with `match_limit` it is
+/// immediate and the declarations are still found.
 #[test]
-fn deep_expression_stays_fast() {
+fn match_limit_keeps_deep_expressions_fast() {
     let concat = vec!["\"a\""; 20_000].join("+");
     let src = format!(
         "class Deep {{\n  static final String X = {concat};\n  void m() {{ int y = 1; }}\n}}\n"
     );
+    let opts = ExtractOptions {
+        match_limit: Some(1024),
+        ..ExtractOptions::default()
+    };
     let start = std::time::Instant::now();
-    let (m, _) = model(&[("Deep.java", &src)]);
+    let mut b = ModelBuilder::new();
+    extract_sources(&mut b, &[("Deep.java", &src)], &opts).unwrap();
+    let m = b.build();
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     let mut names: Vec<&str> = m
         .entities()
@@ -926,4 +932,36 @@ fn deep_expression_stays_fast() {
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["Deep", "X", "m"]);
+}
+
+/// Unbounded by default: a limit is the caller's choice, it may drop
+/// matches. Here one in-progress match is not enough for the accesses of a
+/// nested expression, which the default reads in full.
+#[test]
+fn match_limit_is_off_by_default_and_changes_the_cache_tag() {
+    assert_eq!(ExtractOptions::default().match_limit, None);
+    let src = "class C { int a, b, c; int m() { return a + (b + (c + a)); } }";
+    let accesses = |limit: Option<u32>| {
+        let opts = ExtractOptions {
+            match_limit: limit,
+            ..ExtractOptions::default()
+        };
+        let mut b = ModelBuilder::new();
+        extract_sources(&mut b, &[("C.java", src)], &opts)
+            .unwrap()
+            .accesses
+    };
+    assert_eq!(accesses(None), 4);
+    assert!(accesses(Some(1)) < accesses(None));
+    let tag = |limit: Option<u32>| {
+        Extractor::new(&ExtractOptions {
+            match_limit: limit,
+            ..ExtractOptions::default()
+        })
+        .unwrap()
+        .tag("C.java")
+        .unwrap()
+    };
+    assert_ne!(tag(None), tag(Some(1024)));
+    assert!(tag(Some(1024)).ends_with("-m1024"));
 }

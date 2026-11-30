@@ -41,8 +41,8 @@ Structure (`../Structure`), its first client.
   serialisable `Fragment` (`Extractor`, `load_fragments`, `FragmentStore`); `grammars.rs` registry (features
   `java`, `typescript`, `python`); `queries/*.scm` (`@complexity.branch` →
   `complexity.branches` int prop). Captures documented in its README.
-  `facts::MATCH_LIMIT` bounds the query cursor (deep expressions were
-  quadratic); `apply.rs` formats keys in parallel (`file_keys`) before the
+  `ExtractOptions::match_limit` (`--match-limit`, unbounded by default)
+  bounds the query cursor (deep expressions are quadratic without); `apply.rs` formats keys in parallel (`file_keys`) before the
   sequential builder.
   `tests/fixtures.rs` needs `MODEL_FIXTURES` (absolute path, e.g.
   Structure's `fixtures/`), skipped otherwise; `examples/build_model.rs`.

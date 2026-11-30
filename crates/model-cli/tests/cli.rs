@@ -323,6 +323,30 @@ fn build_writes_a_model_from_sources() {
 }
 
 #[test]
+fn build_takes_a_match_limit() {
+    let fx = Fixture::empty();
+    fs::write(
+        fx.path().join("A.java"),
+        "package p; class A { void a() {} }",
+    )
+    .expect("write source");
+    let args = ["build", ".", "--no-scip", "--no-cache", "--quiet", "--json"];
+    let unbounded = json(&run(fx.path(), &[&args[..], &["--out", "a.json"]].concat()));
+    let bounded = json(&run(
+        fx.path(),
+        &[&args[..], &["--match-limit", "1024", "--out", "b.json"]].concat(),
+    ));
+    assert_eq!(bounded["entities"], unbounded["entities"]);
+    for bad in ["0", "-1", "many"] {
+        let out = run_fail(fx.path(), &["build", ".", "--match-limit", bad]);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--match-limit"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn build_writes_binary_by_extension_and_queries_read_both() {
     let fx = Fixture::empty();
     fs::write(

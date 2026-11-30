@@ -21,6 +21,14 @@
 - `model_lang_java::{prepare_files, prepare_sources, Prepared}`: the
   enricher's parse, without a builder; `enrich_files` takes the file list a
   caller already has. `model_detect::par_walk`: parallel directory walk.
+- Optional bound on tree-sitter's in-progress query matches:
+  `ExtractOptions::match_limit`, `BuildOptions::match_limit`,
+  `model build --match-limit <n>`; unbounded by default. A very deep
+  expression makes the unbounded query quadratic: the OpenJDK's
+  `DeepStringConcat.java` (32,000 terms) takes 2 minutes alone, and its
+  build 135 s instead of about 15 s with `--match-limit 1024`. With SCIP the
+  model is the same; without, 215 of 3.5 million name-resolved relations, in
+  18 such files, are lost. The limit is part of the fragment cache tag.
 
 ### Fixed
 
@@ -28,16 +36,11 @@
   their occurrences carry the typed `single_line_range`/`multi_line_range`
   fields (and the typed enclosing ranges), which `model-scip` ignored. Both
   encodings are read now; occurrences are decoded without allocating.
-- Tree-sitter extraction no longer goes quadratic on very deep expressions:
-  the query cursor keeps at most 1024 in-progress matches. The OpenJDK's
-  `DeepStringConcat.java` (32,000 terms) alone took 2 minutes; on the whole
-  OpenJDK the entities are unchanged and 215 of 3.5 million name-resolved
-  relations, in 18 such files, are lost.
 
 ### Performance
 
-- OpenJDK with its SCIP index: `model build` 150 s → 12.5 s (`--no-cache`),
-  same model byte for byte; peak memory 5.6 → 5.1 GB. Directory walks are
+- OpenJDK with its SCIP index: `model build` 150 s → 12.5 s (`--no-cache`,
+  `--match-limit 1024`), same model byte for byte; peak memory 5.6 → 5.1 GB. Directory walks are
   parallel and done once for every grammar and the Java enricher; the Java
   enricher parses while the model is composed and linked; definition keys are
   formatted in parallel; the builder's string interner stores each string

@@ -33,6 +33,15 @@ pub struct ExtractOptions {
     pub relations: bool,
     /// Only these languages (ids); `None` = every compiled-in grammar.
     pub languages: Option<Vec<String>>,
+    /// At most this many in-progress matches per query cursor; `None` (the
+    /// default) = unbounded, every match is read. Unbounded, a very deep
+    /// expression is quadratic: every `binary_expression` of a 32,000-term
+    /// string concatenation (the OpenJDK's `DeepStringConcat.java`) keeps a
+    /// match open until its right operand, and that one file takes 2 minutes.
+    /// With `Some(1024)` it takes 0.2 s; on the whole OpenJDK (53,000 files)
+    /// the entities are the same and 215 of 3.5 million name-resolved
+    /// relations, all in 18 such files, are lost.
+    pub match_limit: Option<u32>,
 }
 
 impl Default for ExtractOptions {
@@ -40,6 +49,7 @@ impl Default for ExtractOptions {
         ExtractOptions {
             relations: true,
             languages: None,
+            match_limit: None,
         }
     }
 }
@@ -109,6 +119,7 @@ fn fnv(s: &str) -> u64 {
 /// once and shared (an `Extractor` is `Sync`, files are read in parallel).
 pub struct Extractor {
     compiled: Vec<Compiled>,
+    match_limit: Option<u32>,
 }
 
 impl Extractor {
@@ -117,6 +128,7 @@ impl Extractor {
             compiled: selected(opts)
                 .map(compile)
                 .collect::<anyhow::Result<Vec<_>>>()?,
+            match_limit: opts.match_limit,
         })
     }
 
@@ -134,13 +146,16 @@ impl Extractor {
     }
 
     /// Cache tag of the fragments read for `path`: changes when the
-    /// fragment layout, this crate's version or the grammar's query change,
-    /// which are the inputs other than the file's path and content.
-    /// `None` when no grammar reads `path`.
+    /// fragment layout, this crate's version, the grammar's query or the
+    /// match limit change, which are the inputs other than the file's path
+    /// and content. `None` when no grammar reads `path`.
     pub fn tag(&self, path: &str) -> Option<String> {
         let g = self.compiled_for(path)?.grammar;
+        let limit = self
+            .match_limit
+            .map_or_else(String::new, |l| format!("-m{l}"));
         Some(format!(
-            "{}-f{}-{:08x}",
+            "{}-f{}-{:08x}{limit}",
             g.language,
             facts::FORMAT,
             fnv(&format!("{}\0{}", env!("CARGO_PKG_VERSION"), g.query)) as u32
@@ -153,7 +168,7 @@ impl Extractor {
         let Some(c) = self.compiled_for(path) else {
             return Ok(None);
         };
-        facts::read(path, src, c.grammar, &c.query, &c.roles).map(Some)
+        facts::read(path, src, c.grammar, &c.query, &c.roles, self.match_limit).map(Some)
     }
 }
 

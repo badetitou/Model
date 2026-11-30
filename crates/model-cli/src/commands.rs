@@ -156,6 +156,15 @@ pub fn build(args: &mut Args) -> Result<()> {
                 opts.fragment_cache_dir =
                     Some(PathBuf::from(next(args, "--fragment-cache <dir>")?));
             }
+            "--match-limit" => {
+                let n: u32 = next(args, "--match-limit <n>")?
+                    .parse()
+                    .context("--match-limit <n>: a positive integer")?;
+                if n == 0 {
+                    bail!("--match-limit <n>: at least 1");
+                }
+                opts.match_limit = Some(n);
+            }
             "--no-scip" => opts.scip = false,
             "--no-cache" => opts.cache = None,
             "--from-cache" => opts.from_cache = true,
@@ -164,7 +173,7 @@ pub fn build(args: &mut Args) -> Result<()> {
             "--pretty" => pretty = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--fragment-cache <dir>] [--quiet] [--json] [--pretty]"
+                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]"
                 );
                 return Ok(());
             }

@@ -6,8 +6,10 @@
 #   scripts/openjdk-index.sh <jdk-root> [output]      (output: index.scip)
 #
 # As a Model index command:
-#   model build ~/jdk --reindex if-missing \
+#   model build ~/jdk --reindex if-missing --match-limit 1024 \
 #     --index-command 'java=/path/to/Model/scripts/openjdk-index.sh {root} {output}'
+# (`--match-limit 1024`: without it, one test file with a 32,000-term
+# expression makes the tree-sitter pass take 2 minutes.)
 #
 # Steps, all under <jdk-root>/build (ignored by the JDK's git):
 #   1. `bash configure` when no configuration exists (JDK_CONFIGURE_ARGS are

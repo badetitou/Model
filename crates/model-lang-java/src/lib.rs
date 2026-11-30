@@ -171,6 +171,7 @@ pub fn enrich(b: &mut ModelBuilder, root: &Path) -> anyhow::Result<JavaStats> {
     let opts = model_treesitter::ExtractOptions {
         relations: false,
         languages: Some(vec!["java".to_string()]),
+        ..Default::default()
     };
     enrich_files(b, root, &model_treesitter::source_files(root, &opts)?)
 }

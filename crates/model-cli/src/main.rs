@@ -26,7 +26,7 @@ Usage:
   model build <root> [--out <model.json|->] [--reindex never|if-missing|if-stale|always]
                      [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...]
                      [--languages <lang> ...] [--index-command LANGUAGE=COMMAND ...]
-                     [--fragment-cache <dir>] [--quiet] [--json] [--pretty]
+                     [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]
   model query <model.json> [--key <key>] [--kind <kind>] [--name <substring>]
                            [--file <substring>] [--relation <kind> ...]
                            [--direction in|out|both] [--limit <n>] [--pretty]
@@ -50,6 +50,9 @@ Usage:
 Kinds are snake_case (`calls`, `references`, `method`, `http.endpoints`...).
 A `--kind` filter matches the archetype or the fine kind of an entity.
 `--limit 0` means no limit. MODEL_TIMING=1 prints load times on stderr.
+`--match-limit <n>` bounds tree-sitter's in-progress query matches
+(unbounded by default): 1024 keeps very deep expressions from going
+quadratic, at the cost of a few name-resolved relations in such files.
 ";
 
 fn main() -> Result<()> {
