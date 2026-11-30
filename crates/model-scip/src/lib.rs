@@ -319,41 +319,227 @@ struct DecodedDocument {
 }
 
 fn decode_document(raw: &[u8]) -> anyhow::Result<DecodedDocument> {
-    let doc = types::Document::parse_from_bytes(raw).context("invalid SCIP protobuf")?;
-    let mut local: HashMap<String, u32> = HashMap::new();
-    let mut occurrences = Vec::with_capacity(doc.occurrences.len());
-    for o in doc.occurrences {
-        if o.symbol.is_empty() {
-            continue;
+    let mut relative_path = String::new();
+    let mut language = String::new();
+    let mut local: HashMap<&str, u32> = HashMap::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut occurrences = Vec::new();
+    let mut infos = Vec::new();
+    let mut w = Wire::new(raw);
+    while let Some((field, wire)) = w.tag()? {
+        match (field, wire) {
+            (1, 2) => relative_path = w.string()?.to_owned(),
+            (2, 2) => {
+                let o = decode_occurrence(w.bytes()?)?;
+                if o.symbol.is_empty() {
+                    continue;
+                }
+                let Some(range) = o.range.and_then(|r| r.convert()) else {
+                    continue;
+                };
+                let i = *local.entry(o.symbol).or_insert_with(|| {
+                    names.push(o.symbol);
+                    names.len() as u32 - 1
+                });
+                occurrences.push(if o.roles & ROLE_DEFINITION != 0 {
+                    Occ::Def(i, range, o.enclosing.and_then(|r| r.convert()))
+                } else {
+                    Occ::Ref(
+                        i,
+                        range,
+                        o.roles & ROLE_IMPORT != 0,
+                        o.roles & ROLE_WRITE != 0,
+                        o.roles & ROLE_READ != 0,
+                    )
+                });
+            }
+            (3, 2) => infos.push(
+                types::SymbolInformation::parse_from_bytes(w.bytes()?)
+                    .context("invalid SCIP protobuf")?,
+            ),
+            (4, 2) => language = w.string()?.to_owned(),
+            _ => w.skip(wire)?,
         }
-        let Some(range) = convert_range(&o.range) else {
-            continue;
-        };
-        let next = local.len() as u32;
-        let i = *local.entry(o.symbol).or_insert(next);
-        occurrences.push(if o.symbol_roles & ROLE_DEFINITION != 0 {
-            Occ::Def(i, range, convert_range(&o.enclosing_range))
-        } else {
-            Occ::Ref(
-                i,
-                range,
-                o.symbol_roles & ROLE_IMPORT != 0,
-                o.symbol_roles & ROLE_WRITE != 0,
-                o.symbol_roles & ROLE_READ != 0,
-            )
-        });
-    }
-    let mut names = vec![String::new(); local.len()];
-    for (name, i) in local {
-        names[i as usize] = name;
     }
     Ok(DecodedDocument {
-        relative_path: doc.relative_path,
-        language: doc.language,
-        names,
+        relative_path,
+        language,
+        names: names.into_iter().map(String::from).collect(),
         occurrences,
-        infos: doc.symbols,
+        infos,
     })
+}
+
+/// An `Occurrence`, its symbol borrowed from the document's bytes.
+struct RawOccurrence<'a> {
+    symbol: &'a str,
+    roles: i32,
+    range: Option<RawRange>,
+    enclosing: Option<RawRange>,
+}
+
+/// `Occurrence` fields: the legacy `range`/`enclosing_range` (1/7, packed
+/// `[sl, sc, ec]` or `[sl, sc, el, ec]`) or, from newer indexers (scip-java
+/// 0.14), the typed oneofs `single_line_range`/`multi_line_range` (8/9) and
+/// `single_line_enclosing_range`/`multi_line_enclosing_range` (10/11). The
+/// last one read wins, as in a full decode of the oneof.
+fn decode_occurrence(raw: &[u8]) -> anyhow::Result<RawOccurrence<'_>> {
+    let mut o = RawOccurrence {
+        symbol: "",
+        roles: 0,
+        range: None,
+        enclosing: None,
+    };
+    let mut w = Wire::new(raw);
+    while let Some((field, wire)) = w.tag()? {
+        match (field, wire) {
+            (1, 0 | 2) => w.int32s(wire, o.range.get_or_insert_with(RawRange::default))?,
+            (7, 0 | 2) => w.int32s(wire, o.enclosing.get_or_insert_with(RawRange::default))?,
+            (2, 2) => o.symbol = w.string()?,
+            (3, 0) => o.roles = w.varint()? as i32,
+            (8, 2) => o.range = Some(RawRange::typed(w.bytes()?, false)?),
+            (9, 2) => o.range = Some(RawRange::typed(w.bytes()?, true)?),
+            (10, 2) => o.enclosing = Some(RawRange::typed(w.bytes()?, false)?),
+            (11, 2) => o.enclosing = Some(RawRange::typed(w.bytes()?, true)?),
+            _ => w.skip(wire)?,
+        }
+    }
+    Ok(o)
+}
+
+/// Up to four `int32`s of a range; more makes it malformed.
+#[derive(Default)]
+struct RawRange {
+    v: [i32; 4],
+    n: usize,
+}
+
+impl RawRange {
+    fn push(&mut self, x: i32) {
+        if let Some(slot) = self.v.get_mut(self.n) {
+            *slot = x;
+        }
+        self.n += 1;
+    }
+
+    /// `SingleLineRange {line, start_character, end_character}` or
+    /// `MultiLineRange {start_line, start_character, end_line,
+    /// end_character}`; absent fields are 0.
+    fn typed(raw: &[u8], multi: bool) -> anyhow::Result<RawRange> {
+        let mut f = [0i32; 4];
+        let mut w = Wire::new(raw);
+        while let Some((field, wire)) = w.tag()? {
+            match (field, wire) {
+                (1..=4, 0) => f[field as usize - 1] = w.varint()? as i32,
+                _ => w.skip(wire)?,
+            }
+        }
+        Ok(if multi {
+            RawRange { v: f, n: 4 }
+        } else {
+            RawRange {
+                v: [f[0], f[1], f[2], 0],
+                n: 3,
+            }
+        })
+    }
+
+    fn convert(&self) -> Option<Range> {
+        convert_range(self.v.get(..self.n)?)
+    }
+}
+
+const INVALID: &str = "invalid SCIP protobuf";
+
+/// Protobuf wire reader over a borrowed buffer: occurrences, by far the
+/// most numerous messages, are decoded without allocating.
+struct Wire<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Wire<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Wire { buf, pos: 0 }
+    }
+
+    /// Next `(field, wire type)`, `None` at the end.
+    fn tag(&mut self) -> anyhow::Result<Option<(u32, u8)>> {
+        if self.pos >= self.buf.len() {
+            return Ok(None);
+        }
+        let t = self.varint()?;
+        let field = u32::try_from(t >> 3)
+            .ok()
+            .filter(|&f| f > 0)
+            .context(INVALID)?;
+        Ok(Some((field, (t & 7) as u8)))
+    }
+
+    fn varint(&mut self) -> anyhow::Result<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *self.buf.get(self.pos).context(INVALID)?;
+            self.pos += 1;
+            v |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                return Ok(v);
+            }
+        }
+        anyhow::bail!(INVALID)
+    }
+
+    fn advance(&mut self, n: usize) -> anyhow::Result<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.buf.len())
+            .context(INVALID)?;
+        let s = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+
+    fn bytes(&mut self) -> anyhow::Result<&'a [u8]> {
+        let n = usize::try_from(self.varint()?).context(INVALID)?;
+        self.advance(n)
+    }
+
+    fn string(&mut self) -> anyhow::Result<&'a str> {
+        std::str::from_utf8(self.bytes()?).context(INVALID)
+    }
+
+    /// A repeated `int32`, packed (wire type 2) or one value (0).
+    fn int32s(&mut self, wire: u8, out: &mut RawRange) -> anyhow::Result<()> {
+        if wire == 0 {
+            out.push(self.varint()? as i32);
+            return Ok(());
+        }
+        let mut packed = Wire::new(self.bytes()?);
+        while packed.pos < packed.buf.len() {
+            out.push(packed.varint()? as i32);
+        }
+        Ok(())
+    }
+
+    fn skip(&mut self, wire: u8) -> anyhow::Result<()> {
+        match wire {
+            0 => {
+                self.varint()?;
+            }
+            1 => {
+                self.advance(8)?;
+            }
+            2 => {
+                self.bytes()?;
+            }
+            5 => {
+                self.advance(4)?;
+            }
+            _ => anyhow::bail!(INVALID),
+        }
+        Ok(())
+    }
 }
 
 /// Decodes the batched documents in parallel and appends them to `out` in
@@ -539,6 +725,59 @@ mod tests {
             m.documents[0].definitions[0].symbol,
             m.documents[1].references[0].symbol
         );
+    }
+
+    /// Encoded `SingleLineRange`/`MultiLineRange` (all fields varints).
+    fn typed_range(fields: &[(u32, u64)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut os = protobuf::CodedOutputStream::vec(&mut out);
+        for &(f, v) in fields {
+            os.write_uint64(f, v).unwrap();
+        }
+        os.flush().unwrap();
+        drop(os);
+        out
+    }
+
+    /// scip-java 0.14 writes typed ranges (fields 8-11), unknown to the
+    /// `scip` crate: they are read as the legacy packed ranges are.
+    #[test]
+    fn decodes_typed_ranges() {
+        let mut d = Document::new();
+        d.relative_path = "A.java".into();
+        let mut def = occ(JAVA, vec![], ROLE_DEFINITION);
+        let unknown = def.special_fields.mut_unknown_fields();
+        // Line 76, columns 13..18; start_character absent = 0 in the enclosing.
+        unknown.add_length_delimited(8, typed_range(&[(1, 76), (2, 13), (3, 18)]));
+        unknown.add_length_delimited(11, typed_range(&[(1, 76), (3, 705), (4, 1)]));
+        d.occurrences.push(def);
+        let mut r = occ("x", vec![], ROLE_READ);
+        let unknown = r.special_fields.mut_unknown_fields();
+        unknown.add_length_delimited(9, typed_range(&[(1, 2), (2, 3), (3, 4), (4, 5)]));
+        d.occurrences.push(r);
+        let mut field = occ("y", vec![], ROLE_DEFINITION);
+        let unknown = field.special_fields.mut_unknown_fields();
+        unknown.add_length_delimited(8, typed_range(&[(1, 91), (2, 25), (3, 29)]));
+        unknown.add_length_delimited(10, typed_range(&[(1, 91), (2, 4), (3, 30)]));
+        d.occurrences.push(field);
+        // A typed range ending before it starts is dropped like a legacy one.
+        let mut bad = occ("z", vec![], 0);
+        let unknown = bad.special_fields.mut_unknown_fields();
+        unknown.add_length_delimited(8, typed_range(&[(1, 1), (2, 9), (3, 2)]));
+        d.occurrences.push(bad);
+        let mut idx = Index::new();
+        idx.documents.push(d);
+
+        let m = from_bytes(&idx.write_to_bytes().unwrap()).unwrap();
+        let d = &m.documents[0];
+        assert_eq!(d.definitions.len(), 2);
+        assert_eq!(d.definitions[0].range, Range::new(76, 13, 76, 18));
+        assert_eq!(d.definitions[0].enclosing, Some(Range::new(76, 0, 705, 1)));
+        assert_eq!(d.definitions[1].range, Range::new(91, 25, 91, 29));
+        assert_eq!(d.definitions[1].enclosing, Some(Range::new(91, 4, 91, 30)));
+        assert_eq!(d.references.len(), 1);
+        assert_eq!(d.references[0].range, Range::new(2, 3, 4, 5));
+        assert!(d.references[0].read);
     }
 
     #[test]

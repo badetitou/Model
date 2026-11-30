@@ -3,6 +3,7 @@
 //! per tree are expected (Java backend + TypeScript frontend...).
 
 mod languages;
+mod walk;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use anyhow::bail;
 use model_core::LanguageId;
 
 pub use languages::{LANGUAGES, LanguageSpec, spec};
+pub use walk::par_walk;
 
 /// Directories never worth scanning, even when not gitignored.
 const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", ".idea"];
@@ -58,36 +60,45 @@ pub fn detect(root: &Path) -> anyhow::Result<Detection> {
     let mut files = vec![0usize; LANGUAGES.len()];
     let mut roots: Vec<BTreeSet<PathBuf>> = vec![BTreeSet::new(); LANGUAGES.len()];
 
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|e| {
-            let dir = e.file_type().is_some_and(|t| t.is_dir());
-            !(dir && SKIPPED_DIRS.iter().any(|s| e.file_name() == *s))
-        })
-        .build();
-    for entry in walker {
-        let entry = entry?;
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.hidden(false).require_git(false).filter_entry(|e| {
+        let dir = e.file_type().is_some_and(|t| t.is_dir());
+        !(dir && SKIPPED_DIRS.iter().any(|s| e.file_name() == *s))
+    });
+    // Per file: its language by extension, and the languages it is a marker of.
+    let seen = par_walk(&walker, true, |entry| {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
+            return None;
         }
         let path = entry.path();
-        if let Some(&i) = path
+        let lang = path
             .extension()
             .and_then(|e| e.to_str())
             .and_then(|e| by_ext.get(e))
-        {
+            .copied();
+        let markers: Vec<(usize, PathBuf)> = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| {
+                LANGUAGES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| languages::is_marker(l, name))
+                    .map(|(i, _)| {
+                        let dir = path.parent().unwrap_or(root);
+                        (i, dir.strip_prefix(root).unwrap_or(dir).to_path_buf())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (lang.is_some() || !markers.is_empty()).then_some((lang, markers))
+    })?;
+    for (lang, markers) in seen {
+        if let Some(i) = lang {
             files[i] += 1;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        for (i, l) in LANGUAGES.iter().enumerate() {
-            if languages::is_marker(l, name) {
-                let dir = path.parent().unwrap_or(root);
-                let rel = dir.strip_prefix(root).unwrap_or(dir);
-                roots[i].insert(rel.to_path_buf());
-            }
+        for (i, dir) in markers {
+            roots[i].insert(dir);
         }
     }
 

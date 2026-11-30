@@ -59,10 +59,10 @@ schema alone stays WASM-compatible. `model-ffi` needs `factory` only with its
 | Crate | Normal | Optional | Dev | Role |
 |---|---|---|---|---|
 | [model-traits](../crates/model-traits) | core | — | fm3 | trait bits generated from FamixJava FM3 |
-| [model-detect](../crates/model-detect) | core | — | — | languages, file counts, project roots |
+| [model-detect](../crates/model-detect) | core | — | — | languages, file counts, project roots, parallel walk |
 | [model-scip](../crates/model-scip) | core | — | — | reads `index.scip` |
 | [model-index](../crates/model-index) | detect, scip | — | — | runs indexers, staleness, document cache |
-| [model-treesitter](../crates/model-treesitter) | core, traits | — | detect, link, scip | query-driven extraction and fragments |
+| [model-treesitter](../crates/model-treesitter) | core, traits, detect | — | link, scip | query-driven extraction and fragments |
 | [model-link](../crates/model-link) | core, detect, scip | — | — | SCIP definitions/references onto entities |
 
 ### Language entry points
@@ -70,8 +70,8 @@ schema alone stays WASM-compatible. `model-ffi` needs `factory` only with its
 | Crate | Normal | Optional | Dev | Role |
 |---|---|---|---|---|
 | [model-lang-pharo](../crates/model-lang-pharo) | core, traits | — | — | direct Tonel frontend |
-| [model-lang-python](../crates/model-lang-python) | core, traits | — | treesitter | HTTP endpoint enricher |
-| [model-lang-java](../crates/model-lang-java) | core, traits, treesitter | — | moose | HTTP endpoint + GWT RPC enricher |
+| [model-lang-python](../crates/model-lang-python) | core, traits, detect | — | treesitter | HTTP endpoint enricher |
+| [model-lang-java](../crates/model-lang-java) | core, traits, detect, treesitter | — | moose | HTTP endpoint + GWT RPC enricher |
 | [model-lang-typescript](../crates/model-lang-typescript) | core, traits | — | treesitter | HTTP call/endpoint enricher |
 | [model-lang-rust](../crates/model-lang-rust) | core, link, scip, traits | — | — | rust-analyzer SCIP frontend |
 

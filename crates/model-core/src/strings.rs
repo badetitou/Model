@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use crate::hash::FastState;
 
 /// Index of a string in a [`StrTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -68,25 +70,73 @@ impl StrTable {
     }
 }
 
-/// Deduplicating [`StrTable`] writer, used while building.
+/// Deduplicating [`StrTable`] writer, used while building. Each string is
+/// stored once, in the table: the index holds ids only (open addressing,
+/// linear probing), so interning a new string allocates nothing of its own.
 #[derive(Debug, Default)]
 pub(crate) struct Interner {
-    ids: HashMap<Box<str>, StrId>,
     table: StrTable,
+    /// `id + 1` per slot, 0 = free; a power of two, at most half full.
+    slots: Vec<u32>,
+    /// Hash of each string, by id: compared before the bytes, reused when
+    /// the slots grow.
+    hashes: Vec<u64>,
+    state: FastState,
 }
 
 impl Interner {
     pub(crate) fn intern(&mut self, s: &str) -> StrId {
-        if let Some(&id) = self.ids.get(s) {
+        let h = self.state.hash_one(s);
+        if let Some(id) = self.find(s, h) {
             return id;
         }
+        if (self.hashes.len() + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
         let id = self.table.push(s);
-        self.ids.insert(s.into(), id);
+        self.hashes.push(h);
+        let slot = self.free_slot(h);
+        self.slots[slot] = id.0 + 1;
         id
     }
 
     pub(crate) fn get(&self, s: &str) -> Option<StrId> {
-        self.ids.get(s).copied()
+        self.find(s, self.state.hash_one(s))
+    }
+
+    fn find(&self, s: &str, h: u64) -> Option<StrId> {
+        let mask = self.slots.len().checked_sub(1)?;
+        let mut i = h as usize & mask;
+        loop {
+            match self.slots[i] {
+                0 => return None,
+                n => {
+                    let id = StrId(n - 1);
+                    if self.hashes[id.0 as usize] == h && self.table.get(id) == s {
+                        return Some(id);
+                    }
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// First free slot for hash `h`; the slots must not be full.
+    fn free_slot(&self, h: u64) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut i = h as usize & mask;
+        while self.slots[i] != 0 {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+
+    fn grow(&mut self) {
+        self.slots = vec![0; (self.slots.len() * 2).max(64)];
+        for (id, &h) in self.hashes.iter().enumerate() {
+            let slot = self.free_slot(h);
+            self.slots[slot] = id as u32 + 1;
+        }
     }
 
     pub(crate) fn str(&self, id: StrId) -> &str {

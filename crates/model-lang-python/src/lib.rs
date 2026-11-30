@@ -182,28 +182,31 @@ pub fn enrich(
     keep: &dyn Fn(&str) -> bool,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<PythonStats> {
-    let mut files = Vec::new();
-    let walker = ignore::WalkBuilder::new(root)
-        .filter_entry(|e| {
-            !e.file_type().is_some_and(|t| t.is_dir())
-                || !IGNORED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
-        })
-        .build();
-    for entry in walker {
-        let entry = entry.with_context(|| format!("walking {}", root.display()))?;
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.filter_entry(|e| {
+        !e.file_type().is_some_and(|t| t.is_dir())
+            || !IGNORED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
+    });
+    let mut paths = model_detect::par_walk(&walker, true, |entry| {
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) != Some("py") || !p.is_file() {
-            continue;
+            return None;
         }
         let rel = p
             .strip_prefix(root)
             .unwrap_or(p)
             .to_string_lossy()
             .replace('\\', "/");
+        Some((rel, p.to_path_buf()))
+    })
+    .with_context(|| format!("walking {}", root.display()))?;
+    paths.sort();
+    let mut files = Vec::new();
+    for (rel, p) in paths {
         if !keep(&rel) {
             continue;
         }
-        match std::fs::read_to_string(p) {
+        match std::fs::read_to_string(&p) {
             Ok(src) => files.push((rel, src)),
             Err(e) => warnings.push(format!("cannot read {}: {e}", p.display())),
         }

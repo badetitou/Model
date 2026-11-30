@@ -905,3 +905,25 @@ fn branch_facts_are_counted_on_methods() {
         );
     }
 }
+
+/// A 20,000-term string concatenation (as the OpenJDK's
+/// `DeepStringConcat.java`) is a 20,000-deep tree: with unbounded in-progress
+/// matches the query is quadratic (minutes); bounded, it is immediate and
+/// the declarations are still found.
+#[test]
+fn deep_expression_stays_fast() {
+    let concat = vec!["\"a\""; 20_000].join("+");
+    let src = format!(
+        "class Deep {{\n  static final String X = {concat};\n  void m() {{ int y = 1; }}\n}}\n"
+    );
+    let start = std::time::Instant::now();
+    let (m, _) = model(&[("Deep.java", &src)]);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    let mut names: Vec<&str> = m
+        .entities()
+        .filter(|e| !e.external() && matches!(e.kind(), K::Class | K::Field | K::Method))
+        .map(|e| e.name())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Deep", "X", "m"]);
+}

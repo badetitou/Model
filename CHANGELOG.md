@@ -13,6 +13,39 @@
   `--format json|binary` overrides it. `model-mcp` saves `--model` the same
   way. The CLI, the MCP server, the FFI (`model_open`) and `model-graphql`
   read either format.
+- `scripts/openjdk-index.sh`: SCIP index of an OpenJDK checkout without
+  building the JDK (`configure`, `make gensrc`, parallel javac with
+  scip-java's plugin, `scip-java aggregate`), for
+  `--index-command 'java=…/openjdk-index.sh {root} {output}'`. About 2 min
+  from a fresh checkout, 1 min to re-index (docs/usage.md).
+- `model_lang_java::{prepare_files, prepare_sources, Prepared}`: the
+  enricher's parse, without a builder; `enrich_files` takes the file list a
+  caller already has. `model_detect::par_walk`: parallel directory walk.
+
+### Fixed
+
+- SCIP indexes written by scip-java 0.14 (the pinned version) linked nothing:
+  their occurrences carry the typed `single_line_range`/`multi_line_range`
+  fields (and the typed enclosing ranges), which `model-scip` ignored. Both
+  encodings are read now; occurrences are decoded without allocating.
+- Tree-sitter extraction no longer goes quadratic on very deep expressions:
+  the query cursor keeps at most 1024 in-progress matches. The OpenJDK's
+  `DeepStringConcat.java` (32,000 terms) alone took 2 minutes; on the whole
+  OpenJDK the entities are unchanged and 215 of 3.5 million name-resolved
+  relations, in 18 such files, are lost.
+
+### Performance
+
+- OpenJDK with its SCIP index: `model build` 150 s → 12.5 s (`--no-cache`),
+  same model byte for byte; peak memory 5.6 → 5.1 GB. Directory walks are
+  parallel and done once for every grammar and the Java enricher; the Java
+  enricher parses while the model is composed and linked; definition keys are
+  formatted in parallel; the builder's string interner stores each string
+  once and the builder hashes with a fast seeded hash instead of SipHash.
+- The fragment and document caches take the blob ids of unmodified tracked
+  files from the git index (`ls-files`) and hash only the others: 0.3 s
+  instead of 8.6 s on the OpenJDK. A warm-cache rebuild there went from 18 s
+  to 11 s.
 
 ### Changed
 

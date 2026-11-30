@@ -9,6 +9,7 @@
 pub mod binary;
 mod builder;
 mod entity;
+mod hash;
 mod key;
 mod metamodel;
 mod model;

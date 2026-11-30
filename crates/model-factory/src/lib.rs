@@ -400,6 +400,29 @@ pub fn build(
             let app = opts.cache.as_deref()?;
             FragmentCache::for_repo(root, app)
         });
+    // One walk for every grammar: both passes and the Java enricher share it.
+    let listed = if grammar_langs.is_empty() {
+        Vec::new()
+    } else {
+        model_treesitter::source_files(
+            root,
+            &ExtractOptions {
+                relations: false,
+                languages: Some(grammar_langs.clone()),
+            },
+        )?
+    };
+    // The Java enricher reads and parses the sources again: that needs no
+    // builder, so it runs while extraction, composition and linking (mostly
+    // one thread) build the model, and is applied after linking.
+    let java_prep = detection
+        .languages
+        .iter()
+        .any(|l| l.language.as_str() == "java")
+        .then(|| {
+            let (root, listed) = (root.to_path_buf(), listed.clone());
+            std::thread::spawn(move || lang_java::prepare_files(&root, &listed))
+        });
     let mut fragments = LoadStats::default();
     let mut b = ModelBuilder::new();
     let mut extracted = Vec::new();
@@ -416,8 +439,12 @@ pub fn build(
             relations: !with_index && opts.syntactic_relations,
             languages: Some(langs.clone()),
         };
-        let (set, load, warning) =
-            extract_fragments_in(root, &eo, fragment_cache.as_ref(), opts.scope.as_deref())?;
+        let (set, load, warning) = extract_listed(
+            root,
+            &eo,
+            fragment_cache.as_ref(),
+            listed.iter().filter(|f| in_scope(opts.scope.as_deref(), f)),
+        )?;
         warnings.extend(warning);
         fragments.reused += load.reused;
         fragments.extracted += load.extracted;
@@ -498,14 +525,14 @@ pub fn build(
     } else {
         None
     };
-    let java = if detection
-        .languages
-        .iter()
-        .any(|l| l.language.as_str() == "java")
-    {
-        Some(lang_java::enrich(&mut b, root)?)
-    } else {
-        None
+    let java = match java_prep {
+        Some(prep) => {
+            let prepared = prep
+                .join()
+                .map_err(|_| anyhow::anyhow!("the Java enricher panicked"))??;
+            Some(prepared.apply(&mut b))
+        }
+        None => None,
     };
 
     step("building", 95, None);
@@ -566,9 +593,29 @@ pub fn extract_fragments_in(
     cache: Option<&FragmentCache>,
     scope: Option<&[String]>,
 ) -> anyhow::Result<(FragmentSet, LoadStats, Option<String>)> {
+    let files = model_treesitter::source_files(root, opts)?;
+    extract_listed(
+        root,
+        opts,
+        cache,
+        files.iter().filter(|f| in_scope(scope, f)),
+    )
+}
+
+/// [`extract_fragments`] over already listed source files (as
+/// `model_treesitter::source_files` gives them); those no grammar of `opts`
+/// reads are skipped.
+fn extract_listed<'a>(
+    root: &Path,
+    opts: &ExtractOptions,
+    cache: Option<&FragmentCache>,
+    files: impl Iterator<Item = &'a String>,
+) -> anyhow::Result<(FragmentSet, LoadStats, Option<String>)> {
     let extractor = Extractor::new(opts)?;
-    let mut files = model_treesitter::source_files(root, opts)?;
-    files.retain(|f| in_scope(scope, f));
+    let files: Vec<String> = files
+        .filter(|f| extractor.language_of(f).is_some())
+        .cloned()
+        .collect();
     let mut warning = None;
     let store = cache.and_then(|cache| match model_index::blob_ids(root, &files) {
         Ok(ids) => Some(BlobStore {

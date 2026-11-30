@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::hash::FastMap;
+
 use crate::entity::{EntityId, EntityKind, LanguageId};
 use crate::metamodel::{KindId, Metamodel, TraitMask};
 use crate::model::{EntityRow, Model, NO_LANGUAGE, NONE, RelRow};
@@ -23,10 +25,10 @@ pub struct ModelBuilder {
     kinds: Vec<RelationKind>,
     kind_ids: HashMap<RelationKind, u16>,
     entities: Vec<EntityRow>,
-    by_key: HashMap<StrId, EntityId>,
-    props: HashMap<EntityId, Props>,
+    by_key: FastMap<StrId, EntityId>,
+    props: FastMap<EntityId, Props>,
     relations: Vec<RelRow>,
-    relation_ids: HashMap<RelRow, u32>,
+    relation_ids: FastMap<RelRow, u32>,
     /// `(relation, site, flags)`, in insertion order.
     sites: Vec<(u32, Range, u8)>,
     /// Some keys were replaced: their old strings are dropped on build.

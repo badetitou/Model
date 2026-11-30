@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use model_core::{
     BRANCHES_PROP, Descriptor, EntityId, EntityKind, KindId, LanguageId, ModelBuilder, Provenance,
     Range, RelationKind, SiteFlags, SymbolKey, TraitMask, Value,
@@ -17,7 +19,7 @@ struct FileCtx {
     language: LanguageId,
     separator: Option<&'static str>,
     /// Key prefix of the file's top-level definitions.
-    prefix: SymbolKey,
+    prefix: String,
     /// Simple name -> qualified name, from imports.
     imports: HashMap<String, String>,
 }
@@ -54,104 +56,65 @@ pub(crate) fn apply(
         }
     }
 
-    for (fi, f) in files.iter().enumerate() {
-        let Some(g) = grammars().iter().find(|g| g.language == f.language) else {
+    // Keys are a pure function of each file: formatted in parallel, the
+    // builder (sequential) only interns them.
+    let keyed: Vec<Option<FileKeys>> = files.par_iter().map(|f| file_keys(f)).collect();
+
+    for ((fi, f), fk) in files.iter().enumerate().zip(keyed) {
+        let Some(FileKeys {
+            grammar: g,
+            file: file_key,
+            prefix,
+            defs: def_keys,
+        }) = fk
+        else {
             continue;
         };
         let lang = LanguageId::new(g.language);
         stats.files += 1;
         stats.files_with_errors += usize::from(f.has_errors);
 
-        let file_key = SymbolKey::for_file(&lang, &f.path);
         let file_name = f.path.rsplit('/').next().unwrap_or(&f.path);
         let file_kind = g
             .file_kind
             .and_then(|n| kinds().iter().find(|f| f.name == n))
             .map_or(KindId::of(EntityKind::File), |f| define(b, f, f.archetype));
-        let file = b.entity_of_kind(&file_key.to_string(), file_kind, file_name);
+        let file = b.entity_of_kind(&file_key, file_kind, file_name);
         if b.file(file).is_none() {
             b.set_source(file, &f.path, f.extent, None);
         }
         b.set_language(file, &lang);
 
-        let (prefix, top_parent, separator) = match g.namespaces {
+        let (top_parent, separator) = match g.namespaces {
             Namespaces::Path => {
                 let dir = f.path.rsplit_once('/').map(|(d, _)| d);
                 let dir_id = dir.and_then(|d| namespace_chain(b, &lang, d.split('/'), false));
                 b.set_parent(file, dir_id);
-                (file_key.clone(), file, None)
+                (file, None)
             }
             Namespaces::Declared { separator } => match &f.namespace {
                 Some(ns) => {
-                    let segments: Vec<&str> = ns.split(separator).map(str::trim).collect();
-                    let id = namespace_chain(b, &lang, segments.iter().copied(), false);
-                    let key = segments.iter().fold(SymbolKey::new(&lang), |k, s| {
-                        k.child(Descriptor::Namespace(s.to_string()))
-                    });
-                    (key, id.unwrap_or(file), Some(separator))
+                    let segments = ns.split(separator).map(str::trim);
+                    let id = namespace_chain(b, &lang, segments, false);
+                    (id.unwrap_or(file), Some(separator))
                 }
-                None => (SymbolKey::new(&lang), file, Some(separator)),
+                None => (file, Some(separator)),
             },
         };
 
-        // Definitions, keyed under their parent; overloads disambiguated
-        // in declaration order (`m().`, `m(+1).`), as SCIP indexers do.
-        let mut keys: Vec<SymbolKey> = Vec::with_capacity(f.defs.len());
         let mut ids: Vec<EntityId> = Vec::with_capacity(f.defs.len());
-        let mut seen: HashMap<String, u32> = HashMap::new();
-        for d in &f.defs {
+        for (d, key) in f.defs.iter().zip(&def_keys) {
             let attached = d.fine.is_some_and(|f| f.desc != Desc::Archetype);
-            // Top-level comments and annotations hang from the file: their
-            // keys are positional or numbered, only unique per file.
-            let (parent_key, parent_id) = match d.parent {
-                Some(p) => (&keys[p], ids[p]),
-                None if attached => (&file_key, file),
-                None => (&prefix, top_parent),
+            let parent_id = match d.parent {
+                Some(p) => ids[p],
+                None if attached => file,
+                None => top_parent,
             };
-            let desc_name = match (d.kind, g.constructor) {
-                (EntityKind::Constructor, Some(c)) => c,
-                _ => d.name.as_str(),
-            };
-            let desc = match d.fine.map_or(Desc::Archetype, |f| f.desc) {
-                Desc::Archetype => Descriptor::for_kind(d.kind, desc_name),
-                Desc::Parameter => Descriptor::Parameter(d.name.clone()),
-                Desc::TypeParameter => Descriptor::TypeParameter(d.name.clone()),
-                Desc::Meta => Descriptor::Meta(d.name.clone()),
-                Desc::Site => {
-                    Descriptor::Meta(format!("L{}C{}", d.range.start_line + 1, d.range.start_col))
-                }
-                Desc::Term => Descriptor::Term(d.name.clone()),
-            };
-            let mut key = parent_key.child(desc.clone());
-            if d.kind.is_callable() {
-                let n = seen.entry(key.to_string()).or_insert(0);
-                if *n > 0 {
-                    key = parent_key.child(Descriptor::Method {
-                        name: desc_name.to_string(),
-                        disambiguator: format!("+{n}"),
-                    });
-                }
-                *n += 1;
-            } else if attached {
-                // Same-named siblings (`@A @A`, shadowing lambda params,
-                // two locals `i`): numbered in declaration order.
-                let n = seen.entry(key.to_string()).or_insert(0);
-                if *n > 0 {
-                    let name = format!("{}+{n}", desc.name());
-                    key = parent_key.child(match desc {
-                        Descriptor::Parameter(_) => Descriptor::Parameter(name),
-                        Descriptor::TypeParameter(_) => Descriptor::TypeParameter(name),
-                        Descriptor::Meta(_) => Descriptor::Meta(name),
-                        _ => Descriptor::Term(name),
-                    });
-                }
-                *n += 1;
-            }
             let kind = match d.fine {
                 Some(fine) => define(b, fine, d.kind),
                 None => KindId::of(d.kind),
             };
-            let id = b.entity_of_kind(&key.to_string(), kind, &d.name);
+            let id = b.entity_of_kind(key, kind, &d.name);
             if b.file(id).is_none() {
                 b.set_source(id, &f.path, d.range, Some(d.name_range));
                 b.set_parent(id, Some(parent_id));
@@ -178,7 +141,6 @@ pub(crate) fn apply(
                 }
             }
             b.set_language(id, &lang);
-            keys.push(key);
             ids.push(id);
         }
 
@@ -311,6 +273,108 @@ pub(crate) fn apply(
     overrides(b, &index, &supers, stats);
 }
 
+/// A fragment's keys: its file, the prefix of its top-level definitions
+/// and each definition's, in order. `None` without a grammar.
+struct FileKeys {
+    grammar: &'static crate::grammars::Grammar,
+    file: String,
+    prefix: String,
+    defs: Vec<String>,
+}
+
+/// The key of `d` under the (global) key `parent`: keys print as their
+/// descriptors one after the other, so this is `parent` plus `d`.
+fn child(parent: &str, d: &Descriptor) -> String {
+    use std::fmt::Write;
+    let mut key = String::with_capacity(parent.len() + 16);
+    key.push_str(parent);
+    let _ = write!(key, "{d}");
+    key
+}
+
+fn file_keys(f: &Fragment) -> Option<FileKeys> {
+    let g = grammars().iter().find(|g| g.language == f.language)?;
+    let lang = LanguageId::new(g.language);
+    let file = SymbolKey::for_file(&lang, &f.path).to_string();
+    let prefix = match (g.namespaces, &f.namespace) {
+        (Namespaces::Path, _) => file.clone(),
+        (Namespaces::Declared { separator }, Some(ns)) => ns
+            .split(separator)
+            .map(str::trim)
+            .fold(SymbolKey::new(&lang), |k, s| {
+                k.child(Descriptor::Namespace(s.to_string()))
+            })
+            .to_string(),
+        (Namespaces::Declared { .. }, None) => SymbolKey::new(&lang).to_string(),
+    };
+    // Definitions, keyed under their parent; overloads disambiguated in
+    // declaration order (`m().`, `m(+1).`), as SCIP indexers do.
+    let mut defs: Vec<String> = Vec::with_capacity(f.defs.len());
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    for d in &f.defs {
+        let attached = d.fine.is_some_and(|f| f.desc != Desc::Archetype);
+        // Top-level comments and annotations hang from the file: their
+        // keys are positional or numbered, only unique per file.
+        let parent: &str = match d.parent {
+            Some(p) => &defs[p],
+            None if attached => &file,
+            None => &prefix,
+        };
+        let desc_name = match (d.kind, g.constructor) {
+            (EntityKind::Constructor, Some(c)) => c,
+            _ => d.name.as_str(),
+        };
+        let desc = match d.fine.map_or(Desc::Archetype, |f| f.desc) {
+            Desc::Archetype => Descriptor::for_kind(d.kind, desc_name),
+            Desc::Parameter => Descriptor::Parameter(d.name.clone()),
+            Desc::TypeParameter => Descriptor::TypeParameter(d.name.clone()),
+            Desc::Meta => Descriptor::Meta(d.name.clone()),
+            Desc::Site => {
+                Descriptor::Meta(format!("L{}C{}", d.range.start_line + 1, d.range.start_col))
+            }
+            Desc::Term => Descriptor::Term(d.name.clone()),
+        };
+        let mut key = child(parent, &desc);
+        if d.kind.is_callable() {
+            let n = seen.entry(key.clone()).or_insert(0);
+            if *n > 0 {
+                key = child(
+                    parent,
+                    &Descriptor::Method {
+                        name: desc_name.to_string(),
+                        disambiguator: format!("+{n}"),
+                    },
+                );
+            }
+            *n += 1;
+        } else if attached {
+            // Same-named siblings (`@A @A`, shadowing lambda params,
+            // two locals `i`): numbered in declaration order.
+            let n = seen.entry(key.clone()).or_insert(0);
+            if *n > 0 {
+                let name = format!("{}+{n}", desc.name());
+                key = child(
+                    parent,
+                    &match desc {
+                        Descriptor::Parameter(_) => Descriptor::Parameter(name),
+                        Descriptor::TypeParameter(_) => Descriptor::TypeParameter(name),
+                        Descriptor::Meta(_) => Descriptor::Meta(name),
+                        _ => Descriptor::Term(name),
+                    },
+                );
+            }
+            *n += 1;
+        }
+        defs.push(key);
+    }
+    Some(FileKeys {
+        grammar: g,
+        file,
+        prefix,
+        defs,
+    })
+}
+
 /// A method overrides the same-named method of a supertype, by name only:
 /// overloads are not told apart (best effort).
 fn overrides(
@@ -403,10 +467,7 @@ impl Index {
         if let Some(q) = ctx.imports.get(name) {
             return resolve_qualified(b, ctx, q, stats);
         }
-        let local = ctx
-            .prefix
-            .child(Descriptor::Type(name.to_string()))
-            .to_string();
+        let local = child(&ctx.prefix, &Descriptor::Type(name.to_string()));
         if let Some(id) = b.get(&local) {
             return id;
         }

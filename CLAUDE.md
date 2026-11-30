@@ -26,6 +26,8 @@ Structure (`../Structure`), its first client.
 - `crates/model-scip` — `load(index.scip)` → `ScipIndex` (interned symbols,
   per-document definitions with enclosing range / references with import
   role, symbol infos with `EntityKind`); raw-document helpers for caching.
+  Documents and occurrences are decoded by hand (`Wire`): legacy `range`
+  and scip-java 0.14's typed `single_line_range`/`multi_line_range` (8-11).
   Port of Structure's `structure-scip::scip`.
 - `crates/model-link` — `link(builder, index, opts)`: match definitions to
   entities (rekey to SCIP symbol), `Unmapped::Lift|Create`, references →
@@ -39,6 +41,9 @@ Structure (`../Structure`), its first client.
   serialisable `Fragment` (`Extractor`, `load_fragments`, `FragmentStore`); `grammars.rs` registry (features
   `java`, `typescript`, `python`); `queries/*.scm` (`@complexity.branch` →
   `complexity.branches` int prop). Captures documented in its README.
+  `facts::MATCH_LIMIT` bounds the query cursor (deep expressions were
+  quadratic); `apply.rs` formats keys in parallel (`file_keys`) before the
+  sequential builder.
   `tests/fixtures.rs` needs `MODEL_FIXTURES` (absolute path, e.g.
   Structure's `fixtures/`), skipped otherwise; `examples/build_model.rs`.
 - `crates/model-lang-pharo` — direct Tonel frontend (`extract` on disk,
@@ -153,8 +158,12 @@ Structure (`../Structure`), its first client.
   Never read columns with
   `FFIExternalArray fromPointer:type:size:` (crashed the image): copy with
   `LibC memCopy:to:size:`.
+- `scripts/openjdk-index.sh` — SCIP index of an OpenJDK checkout without
+  building it (configure, `make gensrc`, parallel javac + scip-java plugin,
+  aggregate); the `--index-command` for `~/jdk` (docs/usage.md).
 - `crates/model-detect` — `detect(root)`: languages, file counts, project
-  roots; `languages.rs` is the data table (`LanguageSpec`).
+  roots; `languages.rs` is the data table (`LanguageSpec`); `par_walk`
+  (parallel `ignore` walk, used by every crate that scans a tree).
 
 ## Rules
 

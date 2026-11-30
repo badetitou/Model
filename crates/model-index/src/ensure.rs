@@ -83,27 +83,26 @@ pub fn newer_sources(root: &Path, extensions: &[&str], index: &Path) -> usize {
     let Ok(indexed) = std::fs::metadata(index).and_then(|m| m.modified()) else {
         return 0;
     };
-    ignore::WalkBuilder::new(root)
-        .filter_entry(|e| {
-            !e.file_name()
-                .to_str()
-                .is_some_and(|n| SKIPPED_DIRS.contains(&n))
-        })
-        .build()
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| extensions.contains(&x))
-        })
-        .filter(|e| {
-            e.metadata()
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.filter_entry(|e| {
+        !e.file_name()
+            .to_str()
+            .is_some_and(|n| SKIPPED_DIRS.contains(&n))
+    });
+    model_detect::par_walk(&walker, false, |e| {
+        let source = e
+            .path()
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| extensions.contains(&x));
+        (source
+            && e.metadata()
                 .ok()
                 .and_then(|m| m.modified().ok())
-                .is_some_and(|t| t > indexed)
-        })
-        .count()
+                .is_some_and(|t| t > indexed))
+        .then_some(())
+    })
+    .map_or(0, |v| v.len())
 }
 
 /// `root/<output>` (e.g. `index.scip`), reused or produced per `opts`;

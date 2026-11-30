@@ -137,30 +137,29 @@ fn in_generated(rel: &Path) -> bool {
 /// as sorted `/`-separated paths relative to `root`.
 fn generated_files(root: &Path) -> Vec<String> {
     let walk_root = root.to_path_buf();
-    let walker = ignore::WalkBuilder::new(root)
-        .standard_filters(false)
-        .filter_entry(move |e| {
-            if e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) {
-                return true;
-            }
-            let n = e.file_name().to_string_lossy();
-            if matches!(n.as_ref(), "node_modules" | ".git" | ".gradle") {
-                return false;
-            }
-            let rel = e.path().strip_prefix(&walk_root).unwrap_or(e.path());
-            // Main sources are read elsewhere; only generated trees matter here.
-            in_generated(rel) || n != "src"
-        })
-        .build();
-    let mut files: Vec<String> = walker
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(root).ok()?;
-            (rel.extension().is_some_and(|x| x == "java") && in_generated(rel))
-                .then(|| rel.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.standard_filters(false).filter_entry(move |e| {
+        if e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) {
+            return true;
+        }
+        let n = e.file_name().to_string_lossy();
+        if matches!(n.as_ref(), "node_modules" | ".git" | ".gradle") {
+            return false;
+        }
+        let rel = e.path().strip_prefix(&walk_root).unwrap_or(e.path());
+        // Main sources are read elsewhere; only generated trees matter here.
+        in_generated(rel) || n != "src"
+    });
+    // Unreadable entries are skipped: these files only feed inheritance.
+    let mut files = model_detect::par_walk(&walker, false, |e| {
+        if !e.file_type().is_some_and(|t| t.is_file()) {
+            return None;
+        }
+        let rel = e.path().strip_prefix(root).ok()?;
+        (rel.extension().is_some_and(|x| x == "java") && in_generated(rel))
+            .then(|| rel.to_string_lossy().replace('\\', "/"))
+    })
+    .unwrap_or_default();
     files.sort();
     files
 }
@@ -173,18 +172,60 @@ pub fn enrich(b: &mut ModelBuilder, root: &Path) -> anyhow::Result<JavaStats> {
         relations: false,
         languages: Some(vec!["java".to_string()]),
     };
+    enrich_files(b, root, &model_treesitter::source_files(root, &opts)?)
+}
+
+/// [`enrich`] over `files`, the source files under `root` as
+/// `model_treesitter::source_files` lists them (paths relative to `root`;
+/// those that are not Java are skipped): a caller that has the list saves
+/// walking the tree again.
+pub fn enrich_files(
+    b: &mut ModelBuilder,
+    root: &Path,
+    files: &[String],
+) -> anyhow::Result<JavaStats> {
+    Ok(prepare_files(root, files)?.apply(b))
+}
+
+/// [`enrich`] over in-memory sources `(relative path, text)`. `generated`
+/// are build-generated sources, read for endpoint inheritance only. Files
+/// that are not Java or under `src/test/` are skipped.
+pub fn enrich_sources(
+    b: &mut ModelBuilder,
+    sources: &[(&str, &str)],
+    generated: &[(&str, &str)],
+) -> anyhow::Result<JavaStats> {
+    Ok(prepare_sources(sources, generated)?.apply(b))
+}
+
+/// The Java sources of a project, read and parsed, ready to enrich a model.
+/// Parsing needs no builder: a caller can prepare while the model is being
+/// built (extraction, SCIP linking), then [`apply`](Prepared::apply).
+#[derive(Debug)]
+pub struct Prepared {
+    parsed: Vec<FileFacts>,
+    generated: Vec<FileFacts>,
+}
+
+impl Prepared {
+    /// Adds the facts to `b`, which must hold the entities extracted from
+    /// the same sources: [`enrich_files`] in two steps.
+    pub fn apply(&self, b: &mut ModelBuilder) -> JavaStats {
+        run(b, &self.parsed, &self.generated)
+    }
+}
+
+/// Reads and parses what [`enrich_files`] does, without a builder.
+pub fn prepare_files(root: &Path, files: &[String]) -> anyhow::Result<Prepared> {
     let read = |rel: &String| -> anyhow::Result<(String, String)> {
         let bytes = std::fs::read(root.join(rel)).with_context(|| format!("reading {rel}"))?;
         Ok((rel.clone(), String::from_utf8_lossy(&bytes).into_owned()))
     };
-    let main: Vec<String> = model_treesitter::source_files(root, &opts)?
-        .into_iter()
+    let main = files
+        .par_iter()
         // A build-generated tree is read below, for inheritance only: whether
         // an ignore rule hides it from the walk must not change the result.
         .filter(|f| eligible(f) && !in_generated(Path::new(f)))
-        .collect();
-    let main = main
-        .par_iter()
         .map(read)
         .collect::<anyhow::Result<Vec<_>>>()?;
     let gen_paths = generated_files(root);
@@ -196,17 +237,14 @@ pub fn enrich(b: &mut ModelBuilder, root: &Path) -> anyhow::Result<JavaStats> {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    enrich_sources(b, &main, &generated)
+    prepare_sources(&main, &generated)
 }
 
-/// [`enrich`] over in-memory sources `(relative path, text)`. `generated`
-/// are build-generated sources, read for endpoint inheritance only. Files
-/// that are not Java or under `src/test/` are skipped.
-pub fn enrich_sources(
-    b: &mut ModelBuilder,
+/// Parses what [`enrich_sources`] does, without a builder.
+pub fn prepare_sources(
     sources: &[(&str, &str)],
     generated: &[(&str, &str)],
-) -> anyhow::Result<JavaStats> {
+) -> anyhow::Result<Prepared> {
     let mut kept: Vec<&(&str, &str)> = sources.iter().filter(|(rel, _)| eligible(rel)).collect();
     kept.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
     let parsed: Vec<FileFacts> = kept
@@ -222,7 +260,7 @@ pub fn enrich_sources(
         .par_iter()
         .filter_map(|(rel, src)| parse_source(rel, src).ok())
         .collect();
-    Ok(run(b, &parsed, &generated))
+    Ok(Prepared { parsed, generated })
 }
 
 // ---- type resolution ----

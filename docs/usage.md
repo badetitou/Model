@@ -307,40 +307,41 @@ opts.index.set_custom(CustomIndex::new("java", "./tools/make-index.sh {root} {ou
   program not found (exit 127, shown with the command), non-zero exit (tail of
   the output), exit 0 but no `{output}` written, timeout (`MODEL_INDEXER_TIMEOUT`).
 
-**Recipe for a `make`-built Java project — UNTESTED on the OpenJDK.** scip-java
-can index an arbitrary build by hand: add its javac plugin to every `javac`
-call (`-Xplugin:scip -sourceroot:<root> -targetroot:<dir>`, plus whatever
-`--add-exports` flags the plugin needs), then run `scip-java aggregate
-<targetroot>` to write `index.scip`. Write that in
-your own script, for example `tools/make-index.sh`:
-
-```sh
-#!/bin/sh
-# usage: make-index.sh <root> <output>      (run by you, adapt to your build)
-root=$1; output=$2; target=$root/.scip-targetroot
-rm -rf "$target"; mkdir -p "$target"
-# 1. rebuild with the semanticdb javac plugin injected (build-specific!)
-make -C "$root" JAVAC_EXTRA_FLAGS="-Xplugin:scip -sourceroot:$root -targetroot:$target" || exit 1
-# 2. turn the SemanticDB files into the index
-scip-java aggregate --output "$root/$output" "$target"
-```
+**The OpenJDK: `scripts/openjdk-index.sh`.** The JDK is built by `make`, which
+scip-java cannot drive, and a full JDK build is long. The script indexes it
+without building it: `configure` (once), `make gensrc` for the generated Java
+sources (NIO buffers, charsets...), then javac on the boot JDK with
+scip-java's plugin over every module's sources for the build platform, split
+in parallel chunks and stopped after flow analysis (no class files), and
+`scip-java aggregate` (fetched with coursier, `cs`). Compilation errors
+(platform files the JDK build would exclude) do not stop it: javac goes on
+and the plugin writes what it resolved. Everything it writes is under
+`<jdk>/build`, ignored by the JDK's git, apart from the index itself.
 
 ```bash
-cargo run --release -p model-graphql -- ~/jdk --reindex if-missing \
-  --index-command 'java=./tools/make-index.sh {root} {output}'
-# or build the index once yourself, then only reuse it:
-cargo run --release -p model-graphql -- ~/jdk --reindex never
+model build ~/jdk --reindex if-missing \
+  --index-command 'java=/path/to/Model/scripts/openjdk-index.sh {root} {output}'
 ```
 
-Caveats: not tried on the OpenJDK. Its build runs its own `javac` invocations
-per module (the bootstrap `javac` and interim compilers, which may not accept
-the plugin), the flag name for extra options above is a placeholder, and the
-scip-java manual-configuration guide describes a newer scip-java than the one
-pinned here (`SCIP_JAVA_VERSION`, 0.14.2): check the plugin and
-subcommand names (`-Xplugin:scip` or `-Xplugin:semanticdb`, `aggregate` or
-`index-semanticdb`) against `scip-java --help` of the version you use. Safer alternatives: `--no-scip` (tree-sitter entities and name-resolved
-relations, nothing to run), or `--on-demand --package <dir>` to model only part
-of the tree.
+Measured on the OpenJDK (Valhalla branch, 53,500 Java files of which 15,300 are
+module sources, 16 cores, macOS): from a fresh checkout 2 min 20 s in all,
+of which the index is 2 min (`configure` 1 min, `make gensrc` 30 s, javac
+50 s, aggregate 4 s); re-indexing takes 1 min. The model then has
+3.1 million entities and 2.05 million SCIP relations, and builds in 12.5 s
+without the cache (`--no-cache`), 22 s when it fills the cache, 11 s from
+it. Tests (`test/`) are not module sources: they have tree-sitter entities
+only. Environment: `JDK_CONF`, `JDK_CONFIGURE_ARGS` (e.g. `--with-boot-jdk=`),
+`JOBS`, `JAVAC_HEAP`, `SCIP_JAVA_VERSION`, `SKIP_GENSRC=1` (see the script's
+header). On macOS without Xcode's Metal toolchain, `configure` is given a stub
+`metal`: only the Java sources matter here.
+
+For another `make`-built Java project, the same pattern applies in your own
+script: run javac with `-Xplugin:scip -sourceroot:<root> -targetroot:<dir>`
+(plugin jar `scip-plugin.jar`, inside `scip-java-<version>.jar`) on the
+sources, then `scip-java aggregate --output <output> <dir>`. Safer
+alternatives: `--no-scip` (tree-sitter entities and name-resolved relations,
+nothing to run), or `--on-demand --package <dir>` to model only part of the
+tree.
 
 ## 5. Fragments and incremental rebuild
 

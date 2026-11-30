@@ -24,6 +24,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 ignore.workspace = true
+model-detect.workspace = true
 rayon.workspace = true
 tree-sitter.workspace = true
 tree-sitter-java = { workspace = true, optional = true }
@@ -33,4 +34,3 @@ tree-sitter-python = { workspace = true, optional = true }
 [dev-dependencies]
 model-link.workspace = true
 model-scip.workspace = true
-model-detect.workspace = true

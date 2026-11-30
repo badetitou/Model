@@ -15,6 +15,7 @@ categories = ["development-tools"]
 model-core.workspace = true
 model-traits.workspace = true
 model-treesitter.workspace = true
+model-detect.workspace = true
 anyhow.workspace = true
 ignore.workspace = true
 rayon.workspace = true

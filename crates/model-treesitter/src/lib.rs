@@ -160,20 +160,22 @@ impl Extractor {
 /// Source files under `root` (honouring `.gitignore`) that a grammar selected
 /// by `opts` reads, as sorted `/`-separated paths relative to `root`.
 pub fn source_files(root: &Path, opts: &ExtractOptions) -> anyhow::Result<Vec<String>> {
-    let extractor = Extractor::new(opts)?;
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|e| {
-            let dir = e.file_type().is_some_and(|t| t.is_dir());
-            !(dir && SKIPPED_DIRS.iter().any(|s| e.file_name() == *s))
-        })
-        .build();
-    let mut files: Vec<String> = Vec::new();
-    for entry in walker {
-        let entry = entry?;
+    // Extensions only: no query is compiled to list files.
+    let extensions: Vec<&str> = selected(opts)
+        .flat_map(|g| g.extensions.iter().copied())
+        .collect();
+    let read = |rel: &str| {
+        let ext = rel.rsplit_once('.').map_or("", |(_, e)| e);
+        extensions.contains(&ext)
+    };
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.hidden(false).require_git(false).filter_entry(|e| {
+        let dir = e.file_type().is_some_and(|t| t.is_dir());
+        !(dir && SKIPPED_DIRS.iter().any(|s| e.file_name() == *s))
+    });
+    let mut files = model_detect::par_walk(&walker, true, |entry| {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
+            return None;
         }
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
@@ -182,10 +184,8 @@ pub fn source_files(root: &Path, opts: &ExtractOptions) -> anyhow::Result<Vec<St
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         let rel = rel.join("/");
-        if extractor.language_of(&rel).is_some() {
-            files.push(rel);
-        }
-    }
+        read(&rel).then_some(rel)
+    })?;
     files.sort();
     Ok(files)
 }

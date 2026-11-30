@@ -286,6 +286,14 @@ fn strictly_contains(outer: &Range, inner: &Range) -> bool {
         && (inner.end_line, inner.end_col) <= (outer.end_line, outer.end_col)
 }
 
+/// In-progress matches the query cursor keeps. Unbounded, a deep expression
+/// is quadratic: every `binary_expression` of a 32,000-term string
+/// concatenation (the OpenJDK's `DeepStringConcat.java`) keeps a match open
+/// until its right operand, and that one file took 2 minutes. With 1024 the
+/// whole OpenJDK (53,000 files) gives the same entities, and loses 215 of
+/// its 3.5 million name-resolved relations, all in 18 such files.
+const MATCH_LIMIT: u32 = 1024;
+
 /// Parses `src` and reads its facts with `query` (compiled for `grammar`).
 pub(crate) fn read(
     path: &str,
@@ -307,6 +315,7 @@ pub(crate) fn read(
     let mut props: Vec<(String, String, Range)> = Vec::new();
     let mut branches: Vec<Range> = Vec::new();
     let mut cursor = QueryCursor::new();
+    cursor.set_match_limit(MATCH_LIMIT);
     let mut matches = cursor.matches(query, root, src);
     while let Some(m) = matches.next() {
         let name = m
