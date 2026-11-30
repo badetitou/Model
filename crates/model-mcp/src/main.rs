@@ -1,4 +1,4 @@
-//! `model-mcp --model <model.json> [--root <dir>] [--no-scip] ...` runs a
+//! `model-mcp --model <model.bin> [--root <dir>] [--no-scip] ...` runs a
 //! stdio MCP server that keeps the model in memory, so queries and analyses
 //! never pay the JSON reload cost a stateless CLI incurs on every call.
 
@@ -376,13 +376,16 @@ const HELP: &str = "\
 model-mcp — MCP server (stdio) holding a code model in memory
 
 Usage:
-  model-mcp --model <model.json> [--root <dir>] [--reindex never|if-missing|if-stale|always]
+  model-mcp --model <model.bin|model.json> [--root <dir>] [--reindex never|if-missing|if-stale|always]
                 [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...]
                 [--languages <lang> ...] [--index-command LANGUAGE=COMMAND ...]
                 [--fragment-cache <dir>]
 
+- --model defaults to model.bin; a *.json path is read and written as JSON,
+  any other as a binary model. When it is missing, a model.json beside it is
+  loaded and saved again as binary.
 - With --root: model_rebuild can rebuild from sources. Without --root: only
-  model_rebuild reloads the JSON file from disk.
+  model_rebuild reloads the file from disk.
 ";
 
 #[tokio::main]
@@ -445,7 +448,7 @@ async fn main() -> Result<()> {
     if !languages.is_empty() {
         build.languages = Some(languages);
     }
-    let model_path = model_path.unwrap_or_else(|| PathBuf::from("model.json"));
+    let model_path = model_path.unwrap_or_else(|| PathBuf::from("model.bin"));
     let state = State::new(service::Config {
         model_path,
         root,

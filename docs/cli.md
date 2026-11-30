@@ -58,11 +58,17 @@ By default `build` uses `--reindex never` (no indexer run). Use
 `--reindex if-missing|if-stale|always` only when you intentionally want indexers
 to run. Use `--out -` to write JSON to stdout (not compatible with `--json`).
 
+The output format follows the file name: `*.json` and `-` write JSON, any other
+name (`model.bin`) writes the binary format, which loads about 50× faster and
+is about half the size (design §3.4). `--format json|binary` overrides the
+name. Every command that reads a model accepts either format.
+
 Common flags on `build`:
 
 | Flag | Effect |
 |---|---|
-| `--out <path\|->` | Write the model (`model.json`, atomic write). |
+| `--out <path\|->` | Write the model (atomic write); JSON for `*.json` and `-`, binary otherwise. |
+| `--format json\|binary` | Force the output format whatever the file name. |
 | `--reindex …` | Indexer policy (`never`, `if-missing`, `if-stale`, `always`). |
 | `--no-scip` | Tree-sitter only (no SCIP linking). |
 | `--no-cache` / `--from-cache` | Document cache control. |

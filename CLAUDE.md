@@ -16,7 +16,9 @@ Structure (`../Structure`), its first client.
   `builder` (`ModelBuilder`: get-or-create by key, relations deduplicated,
   every occurrence site kept), `model` (frozen compact `Model`: interned
   strings, fixed rows, CSR relations/sites; views `EntityRef`/`RelationRef`),
-  `serial` (JSON, loaded through the builder), `strings` (interner),
+  `serial` (JSON, loaded through the builder), `binary` (versioned column
+  dump, `MODELBIN` magic, read back without the builder and checked; any
+  corruption is an error), `strings` (interner),
   `BRANCHES_PROP` (frontend fact behind cyclomatic complexity).
   `examples/memory.rs` measures the storage cost (design §3.2). `KindInfo` also
   carries optional `graphql_type`/`graphql_root` (concept names, set by the
@@ -74,7 +76,8 @@ Structure (`../Structure`), its first client.
   `examples/build.rs`: defaults to `--reindex never`; never run indexers or
   builds on fixtures (the user does).
 - `crates/model-cli` — bin `model` (`main.rs` dispatch, `commands.rs`, `load.rs`, `output.rs`):
-  `detect`, `build` (atomic `--out`, default `--reindex never`), `query`,
+  `detect`, `build` (atomic `--out`: binary unless `*.json`/`-`, `--format`;
+  default `--reindex never`), `query`,
   `context` (entity + callers + callees in one call), `impact`, `analysis`
   (`metrics|code-metrics|cycles|unused|degrees`); JSON on stdout, progress on stderr,
   `MODEL_TIMING=1` reports the per-invocation load of `model.json` (measured

@@ -19,7 +19,9 @@ On `SessionStart`, `hooks/hooks.json` runs `scripts/install-model-mcp.sh`:
 - Else if `model-mcp` is on `PATH`, a shim/symlink is placed in `${CLAUDE_PLUGIN_DATA}/bin/model-mcp`.
 - Else it tries to copy from `../../target/{release,debug}/model-mcp` relative to the plugin root (repo dev convenience).
 
-`.mcp.json` runs `${CLAUDE_PLUGIN_DATA}/bin/model-mcp --model ${CLAUDE_PLUGIN_DATA}/model.json`.
+`.mcp.json` runs `${CLAUDE_PLUGIN_DATA}/bin/model-mcp --model ${CLAUDE_PLUGIN_DATA}/model.bin`
+(binary model; a `model.json` left there by an older version is loaded once and
+saved as `model.bin`).
 
 ## Manual install (local test)
 

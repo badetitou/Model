@@ -61,29 +61,29 @@ pub(crate) struct RelRow {
 ///   the relation's source entity.
 #[derive(Clone)]
 pub struct Model {
-    strings: StrTable,
-    languages: Vec<LanguageId>,
-    metamodel: Metamodel,
-    kinds: Vec<RelationKind>,
-    entities: Vec<EntityRow>,
+    pub(crate) strings: StrTable,
+    pub(crate) languages: Vec<LanguageId>,
+    pub(crate) metamodel: Metamodel,
+    pub(crate) kinds: Vec<RelationKind>,
+    pub(crate) entities: Vec<EntityRow>,
     /// Sorted by id.
-    props: Vec<(EntityId, Props)>,
+    pub(crate) props: Vec<(EntityId, Props)>,
     /// Entity ids sorted by key.
-    by_key: Vec<EntityId>,
+    pub(crate) by_key: Vec<EntityId>,
     /// `children[child_offsets[e]..child_offsets[e + 1]]`.
-    child_offsets: Vec<u32>,
-    children: Vec<EntityId>,
-    relations: Vec<RelRow>,
+    pub(crate) child_offsets: Vec<u32>,
+    pub(crate) children: Vec<EntityId>,
+    pub(crate) relations: Vec<RelRow>,
     /// `relations[out_offsets[e]..out_offsets[e + 1]]` leave entity `e`.
-    out_offsets: Vec<u32>,
+    pub(crate) out_offsets: Vec<u32>,
     /// `incoming[in_offsets[e]..in_offsets[e + 1]]` are relation indices.
-    in_offsets: Vec<u32>,
-    incoming: Vec<u32>,
+    pub(crate) in_offsets: Vec<u32>,
+    pub(crate) incoming: Vec<u32>,
     /// `sites[site_offsets[r]..site_offsets[r + 1]]` of relation `r`.
-    site_offsets: Vec<u32>,
-    sites: Vec<Range>,
+    pub(crate) site_offsets: Vec<u32>,
+    pub(crate) sites: Vec<Range>,
     /// [`SiteFlags`] of `sites`, same indices.
-    site_flags: Vec<SiteFlags>,
+    pub(crate) site_flags: Vec<SiteFlags>,
 }
 
 /// Prefix sums of `keys` counted into `n` buckets: `offsets[k]..offsets[k+1]`.

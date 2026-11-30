@@ -56,15 +56,41 @@ pub struct State {
     config: Arc<Config>,
 }
 
+/// The `model.json` beside a missing `--model` path: what the server used to
+/// write before binary models became the default (`model.bin`).
+fn legacy_json(path: &Path) -> Option<PathBuf> {
+    let is_json = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let legacy = path.with_extension("json");
+    (!path.is_file() && !is_json && legacy.is_file()).then_some(legacy)
+}
+
+/// Loads the saved model at `path`, or else its legacy `model.json`, which is
+/// then saved again at `path` (best effort) so the next start loads it fast.
+fn load_saved(path: &Path) -> Result<Option<(Model, String)>> {
+    if path.is_file() {
+        return Ok(Some((load::model(path)?, path.display().to_string())));
+    }
+    let Some(legacy) = legacy_json(path) else {
+        return Ok(None);
+    };
+    let model = load::model(&legacy)?;
+    if let Err(e) = load::write_model(path, &model, load::ModelFormat::of_path(path)) {
+        eprintln!("model-mcp: could not save {}: {e:#}", path.display());
+    }
+    Ok(Some((model, legacy.display().to_string())))
+}
+
 impl State {
-    /// Loads an existing `model.json` at startup. With no JSON but a source
-    /// root, builds it in-process instead. An empty state is valid: tools then
-    /// tell the caller to run `model_rebuild`.
+    /// Loads the saved model (binary or JSON) at startup, falling back to a
+    /// legacy `model.json` beside it. With none but a source root, builds it
+    /// in-process instead. An empty state is valid: tools then tell the
+    /// caller to run `model_rebuild`.
     pub fn new(config: Config) -> Result<Self> {
-        let inner = if config.model_path.is_file() {
-            let model = load::model(&config.model_path)?;
+        let inner = if let Some((model, origin)) = load_saved(&config.model_path)? {
             Inner {
-                origin: config.model_path.display().to_string(),
+                origin,
                 model: Some(model),
                 rebuilds: 0,
                 last_build: None,
@@ -75,7 +101,11 @@ impl State {
             })?;
             let model = built.model;
             let mem = model.memory();
-            load::write_json(&config.model_path, &model)?;
+            load::write_model(
+                &config.model_path,
+                &model,
+                load::ModelFormat::of_path(&config.model_path),
+            )?;
             Inner {
                 origin: format!("built from {}", root.display()),
                 model: Some(model),
@@ -331,7 +361,7 @@ impl State {
         }))
     }
 
-    /// Reloads `model.json`, or rebuilds from `--root` when one was given,
+    /// Reloads the saved model, or rebuilds from `--root` when one was given,
     /// then swaps the frozen model in one write.
     pub fn rebuild(&self) -> Result<Value> {
         let start = Instant::now();
@@ -341,7 +371,11 @@ impl State {
             })?;
             let model = built.model;
             let mem = model.memory();
-            load::write_json(&self.config.model_path, &model)?;
+            load::write_model(
+                &self.config.model_path,
+                &model,
+                load::ModelFormat::of_path(&self.config.model_path),
+            )?;
             (
                 model,
                 format!("built from {}", root.display()),
@@ -354,13 +388,8 @@ impl State {
                     "warnings": built.warnings,
                 }),
             )
-        } else if self.config.model_path.is_file() {
-            let model = load::model(&self.config.model_path)?;
-            (
-                model,
-                self.config.model_path.display().to_string(),
-                Value::Null,
-            )
+        } else if let Some((model, origin)) = load_saved(&self.config.model_path)? {
+            (model, origin, Value::Null)
         } else {
             bail!(
                 "no source root and no {} to reload: start the server with --root or --model",
@@ -454,6 +483,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn falls_back_to_a_legacy_json_and_saves_it_as_binary() {
+        let fx = Fixture::new();
+        let bin = fx.dir.join("model.bin");
+        let state = State::new(Config {
+            model_path: bin.clone(),
+            root: None,
+            build: BuildOptions::default(),
+        })
+        .expect("load legacy");
+        assert!(
+            state.status().expect("status")["origin"]
+                .as_str()
+                .expect("origin")
+                .ends_with("model.json")
+        );
+        let saved = fs::read(&bin).expect("binary saved");
+        assert!(model_core::binary::is_binary(&saved));
+        let again = State::new(Config {
+            model_path: bin,
+            root: None,
+            build: BuildOptions::default(),
+        })
+        .expect("load binary");
+        assert!(
+            again.status().expect("status")["origin"]
+                .as_str()
+                .expect("origin")
+                .ends_with("model.bin")
+        );
     }
 
     #[test]

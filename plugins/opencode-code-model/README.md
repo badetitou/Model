@@ -21,7 +21,7 @@ restart is needed.
 
 ## What it registers
 
-- An MCP server named `model` running `model-mcp --model <model.json> --root <project> --reindex never`.
+- An MCP server named `model` running `model-mcp --model <model.bin> --root <project> --reindex never`.
   Its tools are `model_status`, `model_query`, `model_context`, `model_impact`,
   `model_analysis`, `model_path`, `model_explain`, `model_communities`,
   `model_god_nodes`, `model_export_graph` and `model_rebuild`. Under Code Mode,
@@ -54,7 +54,9 @@ cargo build -p model-mcp --release
 export MODEL_MCP_BIN="$PWD/target/release/model-mcp"
 ```
 
-`model.json` defaults to `<project>/model.json` (`$MODEL_MCP_MODEL` or
+The model defaults to `<project>/model.bin` (binary; a `*.json` path is read
+and written as JSON, and an existing `<project>/model.json` is picked up once
+and saved as `model.bin`) (`$MODEL_MCP_MODEL` or
 `options.model` override it). With `--root` set, `model-mcp` builds the model
 from sources at startup when the JSON is missing. Do not index fixtures; the
 default `--reindex never` only reuses existing indexes.
@@ -64,7 +66,7 @@ default `--reindex never` only reuses existing indexes.
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `binary` | `MODEL_MCP_BIN` | PATH, then local builds | `model-mcp` executable |
-| `model` | `MODEL_MCP_MODEL` | `<project>/model.json` | exported model |
+| `model` | `MODEL_MCP_MODEL` | `<project>/model.bin` | saved model (binary, or JSON for `*.json`) |
 | `root` | `MODEL_MCP_ROOT` | project root | source root for `model_rebuild`; `false` disables it |
 | `reindex` | — | `never` | `never`, `if-missing`, `if-stale`, `always` |
 | `codemode` | — | `true` | expose MCP tools through Code Mode |
@@ -74,7 +76,7 @@ default `--reindex never` only reuses existing indexes.
   "plugins": [
     {
       "package": "./plugins/opencode-code-model",
-      "options": { "model": "/abs/path/model.json", "root": false }
+      "options": { "model": "/abs/path/model.bin", "root": false }
     }
   ],
 }

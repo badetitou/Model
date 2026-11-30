@@ -6,6 +6,7 @@
 //! sites. Frontends fill a [`ModelBuilder`]; analyses read the frozen,
 //! compact [`Model`] through [`EntityRef`] and [`RelationRef`].
 
+pub mod binary;
 mod builder;
 mod entity;
 mod key;

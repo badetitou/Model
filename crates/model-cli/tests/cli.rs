@@ -323,6 +323,47 @@ fn build_writes_a_model_from_sources() {
 }
 
 #[test]
+fn build_writes_binary_by_extension_and_queries_read_both() {
+    let fx = Fixture::empty();
+    fs::write(
+        fx.path().join("A.java"),
+        "package p; class A { void a() {} }",
+    )
+    .expect("write source");
+    let base = ["build", ".", "--no-scip", "--no-cache", "--quiet"];
+    let with = |extra: &[&'static str]| -> Vec<&'static str> {
+        base.iter().chain(extra).copied().collect()
+    };
+    run(fx.path(), &with(&["--out", "model.bin"]));
+    run(fx.path(), &with(&["--out", "model.json"]));
+    run(
+        fx.path(),
+        &with(&["--out", "forced.json", "--format", "binary"]),
+    );
+    let bin = fs::read(fx.path().join("model.bin")).expect("model.bin");
+    assert!(bin.starts_with(b"MODELBIN"));
+    let forced = fs::read(fx.path().join("forced.json")).expect("forced.json");
+    assert!(
+        forced.starts_with(b"MODELBIN"),
+        "--format wins over the extension"
+    );
+    let json_file = fs::read(fx.path().join("model.json")).expect("model.json");
+    assert!(json_file.starts_with(b"{"));
+
+    let query = |file: &str| json(&run(fx.path(), &["query", file, "--kind", "method"]));
+    assert_eq!(query("model.bin"), query("model.json"));
+    assert!(!query("model.bin").as_array().expect("array").is_empty());
+
+    let mut broken = bin.clone();
+    broken.truncate(bin.len() / 2);
+    fs::write(fx.path().join("broken.bin"), broken).expect("write");
+    let out = run_fail(fx.path(), &["query", "broken.bin"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("binary model"), "{err}");
+    run_fail(fx.path(), &with(&["--out", "x.bin", "--format", "yaml"]));
+}
+
+#[test]
 fn graph_projection_has_a_versioned_deterministic_shape() {
     let fx = Fixture::graph_model();
     let args = ["graph", "projection", "model.json", "--pretty"];

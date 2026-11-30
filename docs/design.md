@@ -248,7 +248,7 @@ Measured with `cargo run --release -p model-core --example memory`
 **~203 MiB, 42.7 B/site all included**, build + freeze in ~1.6 s (the flags
 column added 1 B/site, +2.4% over the 198.6 MiB / 41.7 B/site without it).
 `Model::memory()` reports the figures for real models. JSON of the same
-model: 460 MiB, a binary format is on the roadmap (§11).
+model: 460 MiB; the binary format (§3.4) of the same model is 199 MiB.
 
 Further savings if needed: delta-encode sites within a relation (lines are
 close), `u16` columns, memory-mapped binary format.
@@ -274,6 +274,27 @@ Mapping from Structure's IR: `Symbol` → `Entity` (`SymbolKind` maps 1:1;
 (`Extends` → `Inherits`, `Uses` → `References`, `Http`/`Rpc` → `Other`),
 `ext:<Name>` targets → `external` entities. Structure's edges carry no
 sites today; the linker will record them.
+
+### 3.4 Binary format
+
+`Model::write_binary` / `Model::read_binary` (`model_core::binary`) save the
+frozen columns as they are in memory: string buffer and offsets, metamodel,
+relation kinds, 52-byte entity rows, props, the key index, the CSR arrays,
+relation rows, sites and site flags, little-endian, each list length-prefixed,
+after the magic `MODELBIN` and a format version. Loading copies the columns
+back without the builder (no hashing, sorting or index rebuild), then checks
+every index and offset the views use, so a truncated or corrupted file is an
+error, never a panic (tests flip and truncate every byte). No new dependency
+and no `unsafe`; memory mapping would need both and is not worth it at these
+load times.
+
+Measured with `examples/memory` (220k entities, 5M sites): JSON 460 MiB, loaded
+in 3.1 s; binary 199 MiB, written in 48 ms, loaded in 61 ms. Loaders tell the
+formats apart by the magic (`binary::is_binary`): `model-cli`, `model-mcp`,
+`model-ffi` and `model-graphql` read both; `model build --out` and
+`model-mcp` write binary unless the path ends in `.json`. The format is
+versioned and a reader refuses other versions: it is a cache of a build, JSON
+stays the interchange format.
 
 ## 4. Pipeline
 
@@ -779,12 +800,11 @@ separate `model-moose` crate.
 
 ## 11. Open questions
 
-- Persisted binary format (bincode-like columns, or memory-mapped) for big
-  models and the GraphQL server; JSON is 2.3× the in-memory size. `model-cli`
-  deserialises through the builder on every invocation (`MODEL_TIMING=1`
-  reports the cost: ~1.9 s and ~1.1 GB peak RSS for a 212 MB export with 455k
-  entities), so a session making several queries needs a long-lived client
-  holding the frozen model instead.
+- Persisted binary format: **decided (§3.4)**, columns copied back without
+  the builder. JSON still costs ~1.9 s and ~1.1 GB peak RSS per `model-cli`
+  invocation on a 212 MB export with 455k entities (`MODEL_TIMING=1`); a
+  binary model avoids most of it. Memory mapping stays open if loads of
+  several GB ever matter.
 - Incremental rebuild: **decided for tree-sitter facts (§5.1)**, open for the
   rest. A file's fragment can be replaced and the model composed again
   without reading any other file; composition itself is still a full pass

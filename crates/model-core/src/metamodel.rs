@@ -147,6 +147,18 @@ impl Metamodel {
         }
     }
 
+    /// Table read back from a saved model: archetype defaults first, at most
+    /// 256 kinds.
+    pub(crate) fn from_kinds(kinds: Vec<KindInfo>) -> Option<Metamodel> {
+        let defaults_ok = kinds.len() >= EntityKind::ALL.len()
+            && kinds.len() <= 256
+            && EntityKind::ALL
+                .iter()
+                .zip(&kinds)
+                .all(|(a, k)| k.archetype == *a);
+        defaults_ok.then_some(Metamodel { kinds })
+    }
+
     pub fn find(&self, name: &str) -> Option<KindId> {
         self.kinds
             .iter()

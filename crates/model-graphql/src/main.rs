@@ -111,8 +111,13 @@ fn main() -> anyhow::Result<()> {
         return serve(app, &host, port);
     }
     let model: Model = if input.is_file() {
-        let f = std::io::BufReader::new(std::fs::File::open(&input)?);
-        serde_json::from_reader(f).with_context(|| format!("reading {}", input.display()))?
+        use std::io::BufRead;
+        let mut f = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&input)?);
+        if model_core::binary::is_binary(f.fill_buf()?) {
+            Model::read_binary(f).with_context(|| format!("reading {}", input.display()))?
+        } else {
+            serde_json::from_reader(f).with_context(|| format!("reading {}", input.display()))?
+        }
     } else {
         let build = model_factory::build(&input, &opts, &|p| {
             eprintln!(
