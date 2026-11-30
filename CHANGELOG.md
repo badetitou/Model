@@ -1,9 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-11-30
+
+Rust joins the supported languages, code metrics reach every output, and the
+model can be read as a graph: paths, neighbourhoods and communities from the
+CLI and the MCP server.
 
 ### Added
 
+- Graph layer (`docs/graph.md`): a deterministic `model.graph/1` JSON
+  projection of a saved model (nodes, edges, sites, communities) and a Markdown
+  report (communities, god nodes, strongest cross-community relations).
+  `model-analysis` gains shortest paths, entity neighbourhoods and community
+  detection; `model graph projection|report|path|explain|communities` exposes
+  them in the CLI, and the MCP server gains matching graph tools.
+- OpenCode plugin (`plugins/opencode-code-model`): registers the `model` MCP
+  server, the four skills and a `/model-impact-review` command.
 - `model-lang-rust` (new crate): rust-analyzer SCIP frontend. Links a Rust
   index into entities keyed by SCIP symbols, then rebuilds what the indexer
   only encodes in names: `rust.impl` blocks with `rust.self_type`/`rust.trait`,
