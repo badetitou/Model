@@ -1,7 +1,7 @@
 # MCP server and Claude Code plugin
 
 `model-mcp` is a stdio MCP server that keeps a `Model` in memory so tools do not
-pay the cost of reloading `model.json` on every call. It is meant to sit behind
+pay the cost of reloading the saved model on every call. It is meant to sit behind
 an MCP client (Claude Code, other editors/tools that support stdio MCP).
 
 ## Binary
@@ -27,14 +27,15 @@ omit `--release`).
 Run manually (example):
 
 ```sh
-./target/release/model-mcp --model /path/to/model.json
+./target/release/model-mcp --model /path/to/model.bin
 ```
 
 With a source root configured, `model_rebuild` can rebuild from sources
-(and writes the JSON to `--model`):
+(and writes the model to `--model`, as JSON for a `*.json` path and in the
+binary format otherwise; reading accepts both):
 
 ```sh
-./target/release/model-mcp --model /path/to/model.json --root /path/to/repo --reindex never
+./target/release/model-mcp --model /path/to/model.bin --root /path/to/repo --reindex never
 ```
 
 Useful flags mirror parts of `model build`: `--root`, `--reindex`,
@@ -94,7 +95,7 @@ A plugin skeleton lives in [`plugins/code-model/`](../plugins/code-model/)
 
 - `.claude-plugin/plugin.json` (metadata)
 - `.mcp.json` that launches the server as:
-  `${CLAUDE_PLUGIN_DATA}/bin/model-mcp --model ${CLAUDE_PLUGIN_DATA}/model.json`
+  `${CLAUDE_PLUGIN_DATA}/bin/model-mcp --model ${CLAUDE_PLUGIN_DATA}/model.bin`
 - `hooks/hooks.json`:
   - **SessionStart** (sync): runs `scripts/install-model-mcp.sh` to place `model-mcp`
     under `${CLAUDE_PLUGIN_DATA}/bin/` (see below).
@@ -131,7 +132,9 @@ cp target/release/model-mcp "${CLAUDE_PLUGIN_DATA:-$HOME/.claude/plugin-data/cod
 chmod +x "${CLAUDE_PLUGIN_DATA:-$HOME/.claude/plugin-data/code-model}/bin/model-mcp"
 ```
 
-You still need a `model.json` at `${CLAUDE_PLUGIN_DATA}/model.json` for the
+You still need a saved model at `${CLAUDE_PLUGIN_DATA}/model.bin` (build it
+with `model build <root> --out .../model.bin`; an older `model.json` there is
+loaded once and saved as `model.bin`) for the
 default `.mcp.json`, or adjust the args to pass `--root ...` and let
 `model_rebuild` build it (requires extending the server invocation/configuration
 to include `--root`; see `model-mcp --help`).
@@ -162,8 +165,8 @@ implementing the `impact-reviewer` workflow. The agent file is also available
 at `.opencode/agents/impact-reviewer.md` for direct subagent use.
 
 Binary discovery happens in plugin `setup` (`options.binary`, `$MODEL_MCP_BIN`,
-`PATH`, then `target/{release,debug}/model-mcp`); `model.json` defaults to
-`<project>/model.json` and `--root` defaults to the project, enabling
+`PATH`, then `target/{release,debug}/model-mcp`); the model defaults to
+`<project>/model.bin` and `--root` defaults to the project, enabling
 `model_rebuild`. An existing `mcp.servers.model` configuration is preserved.
 OpenCode V2 has no plugin `SessionStart`/`Stop` hooks, so use `model_rebuild`
 for a live refresh. See the plugin README for all options.
@@ -176,5 +179,5 @@ for a live refresh. See the plugin README for all options.
 | Output | JSON on stdout (plus progress on stderr) | MCP tool results (JSON text) |
 | Best for | Scripts, CI, one-off queries | Agents, editors, repeated queries |
 
-Use the CLI to produce and inspect `model.json`; use the MCP server for
+Use the CLI to produce and inspect the saved model (`model.bin`, or `model.json` to read it); use the MCP server for
 low-latency, multi-query sessions.

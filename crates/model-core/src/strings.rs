@@ -36,6 +36,24 @@ impl StrTable {
         id
     }
 
+    /// Table read back from a saved model; `None` unless `offsets` start at
+    /// 0, never decrease, end at `bytes.len()` and fall on char boundaries.
+    pub(crate) fn from_parts(bytes: String, offsets: Vec<usize>) -> Option<StrTable> {
+        let ok = offsets.first() == Some(&0)
+            && offsets.last() == Some(&bytes.len())
+            && offsets.windows(2).all(|w| w[0] <= w[1])
+            && offsets.iter().all(|&o| bytes.is_char_boundary(o));
+        ok.then_some(StrTable { bytes, offsets })
+    }
+
+    pub(crate) fn bytes(&self) -> &str {
+        &self.bytes
+    }
+
+    pub(crate) fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.offsets.len() - 1
     }

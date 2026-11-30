@@ -12,7 +12,7 @@ const REINDEX: readonly Reindex[] = ["never", "if-missing", "if-stale", "always"
 interface Options {
   /** Path to the `model-mcp` binary. Defaults to $MODEL_MCP_BIN, PATH, then local builds. */
   readonly binary?: string
-  /** Path to `model.json`. Defaults to $MODEL_MCP_MODEL, then <project>/model.json. */
+  /** Saved model (binary, or JSON for `*.json`). Defaults to $MODEL_MCP_MODEL, then <project>/model.bin. */
   readonly model?: string
   /** Source root passed to `model-mcp --root`. `false` disables source rebuild. Defaults to the project. */
   readonly root?: string | false
@@ -88,7 +88,7 @@ export default Plugin.define({
 
     const binary = await findBinary(project, here, options)
     const model = fromProject(
-      options.model ?? process.env.MODEL_MCP_MODEL ?? join(project, "model.json"),
+      options.model ?? process.env.MODEL_MCP_MODEL ?? join(project, "model.bin"),
       project,
     )
     const configuredRoot =

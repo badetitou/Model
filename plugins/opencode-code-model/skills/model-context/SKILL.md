@@ -13,7 +13,7 @@ When you need to understand a specific symbol (method, class, function):
 
 1. Call `status` if unsure the model is loaded. If not loaded, rebuild it with
    `rebuild` (requires the server to have been started with `--root`) or build a
-   `model.json` with the `model` CLI.
+   `model.bin` with the `model` CLI (`model build <root> --out model.bin`).
 2. Call `context` with the exact `key` when known; otherwise use `query` with
    `kind`/`name` filters to find the key first.
 3. Summarize: definition (`file:line`), incoming callers, outgoing callees, and

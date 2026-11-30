@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Binary model format (`model_core::binary`, design §3.4):
+  `Model::write_binary`/`read_binary` save and reload the frozen columns
+  without the builder. On a 220k-entity, 5M-site model it is 199 MiB instead
+  of 460 MiB of JSON and loads in 61 ms instead of 3.1 s. Reading checks every
+  index, so a corrupted file is an error, not a panic.
+- `model build --out` writes binary unless the path ends in `.json`;
+  `--format json|binary` overrides it. `model-mcp` saves `--model` the same
+  way. The CLI, the MCP server, the FFI (`model_open`) and `model-graphql`
+  read either format.
+
+### Changed
+
+- `model-mcp` and both code-model plugins (Claude Code, OpenCode) default to
+  `model.bin` instead of `model.json`. When it is missing, a `model.json`
+  beside it is loaded and saved as `model.bin`, so existing installs keep
+  their model.
+
 ## 0.9.0 — 2026-11-30
 
 Rust joins the supported languages, code metrics reach every output, and the

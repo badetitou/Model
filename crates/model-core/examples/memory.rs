@@ -69,6 +69,23 @@ fn main() {
         s.heap_bytes as f64 / (1024.0 * 1024.0),
         s.heap_bytes as f64 / s.sites as f64
     );
-    let json = serde_json::to_vec(&m).map(|v| v.len()).unwrap_or(0);
-    println!("JSON: {:.1} MiB", json as f64 / (1024.0 * 1024.0));
+    let mib = |n: usize| n as f64 / (1024.0 * 1024.0);
+    let json = serde_json::to_vec(&m).unwrap_or_default();
+    let t = Instant::now();
+    let from_json: Option<model_core::Model> = serde_json::from_slice(&json).ok();
+    println!("JSON: {:.1} MiB, load {:?}", mib(json.len()), t.elapsed());
+    drop((json, from_json));
+    let mut bin = Vec::new();
+    let t = Instant::now();
+    if m.write_binary(&mut bin).is_ok() {
+        let written = t.elapsed();
+        let t = Instant::now();
+        let back = model_core::Model::read_binary(&bin[..]);
+        println!(
+            "binary: {:.1} MiB, write {written:?}, load {:?} ({})",
+            mib(bin.len()),
+            t.elapsed(),
+            if back.is_ok() { "ok" } else { "failed" }
+        );
+    }
 }

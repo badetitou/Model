@@ -120,6 +120,7 @@ pub fn build(args: &mut Args) -> Result<()> {
         opts.index.set_custom(c);
     }
     let mut out: Option<PathBuf> = None;
+    let mut format: Option<load::ModelFormat> = None;
     let mut quiet = false;
     let mut as_json = false;
     let mut pretty = false;
@@ -127,7 +128,13 @@ pub fn build(args: &mut Args) -> Result<()> {
     let mut languages = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--out" => out = Some(PathBuf::from(next(args, "--out <model.json|->")?)),
+            "--out" => out = Some(PathBuf::from(next(args, "--out <model.bin|model.json|->")?)),
+            "--format" => {
+                format = Some(load::ModelFormat::parse(&next(
+                    args,
+                    "--format json|binary",
+                )?)?)
+            }
             "--reindex" => {
                 opts.index.reindex =
                     match next(args, "--reindex never|if-missing|if-stale|always")?.as_str() {
@@ -157,7 +164,7 @@ pub fn build(args: &mut Args) -> Result<()> {
             "--pretty" => pretty = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: model build <root> [--out <model.json|->] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--fragment-cache <dir>] [--quiet] [--json] [--pretty]"
+                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--fragment-cache <dir>] [--quiet] [--json] [--pretty]"
                 );
                 return Ok(());
             }
@@ -216,7 +223,8 @@ pub fn build(args: &mut Args) -> Result<()> {
         }),
     };
     if let Some(path) = &out {
-        load::write_json(path, &built.model)?;
+        let format = format.unwrap_or_else(|| load::ModelFormat::of_path(path));
+        load::write_model(path, &built.model, format)?;
     }
     if as_json {
         return output::print_json(&summary, pretty);

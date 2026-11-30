@@ -45,7 +45,7 @@ mod offsets;
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use model_core::{EntityId, Model};
@@ -88,8 +88,15 @@ fn set_error(message: impl std::fmt::Display) {
 
 fn load(path: &Path) -> Result<Handle, String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let model: Model = serde_json::from_reader(BufReader::new(file))
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    let prefix = reader
+        .fill_buf()
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    let model: Model = if model_core::binary::is_binary(prefix) {
+        Model::read_binary(reader).map_err(|e| format!("{}: {e}", path.display()))?
+    } else {
+        serde_json::from_reader(reader).map_err(|e| format!("{}: {e}", path.display()))?
+    };
     Ok(Handle::new(model, String::new()))
 }
 
@@ -536,6 +543,29 @@ mod tests {
             Range::new(1, 2, 1, 3),
         );
         serde_json::to_string(&b.build()).expect("serialise")
+    }
+
+    #[test]
+    fn opens_a_binary_model_like_its_json() {
+        let model: Model = serde_json::from_str(&model_json()).expect("model");
+        let mut bin = Vec::new();
+        model.write_binary(&mut bin).expect("binary");
+        let dir = std::env::temp_dir().join(format!("model-ffi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("model.bin");
+        std::fs::write(&path, &bin).expect("write");
+        let c = CString::new(path.to_str().expect("utf8")).expect("cstring");
+        // SAFETY: valid NUL-terminated path; the handle is freed once.
+        unsafe {
+            let h = model_open(c.as_ptr());
+            assert!(!h.is_null());
+            assert_eq!(model_entity_count(h), 2);
+            assert_eq!(model_site_count(h), 1);
+            model_free(h);
+        }
+        std::fs::write(&path, &bin[..bin.len() - 1]).expect("write");
+        // SAFETY: valid NUL-terminated path.
+        unsafe { assert!(model_open(c.as_ptr()).is_null()) };
     }
 
     #[test]
