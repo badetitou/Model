@@ -49,6 +49,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Context;
 use model_core::{
@@ -135,7 +136,7 @@ fn in_generated(rel: &Path) -> bool {
 
 /// `.java` files under `target/generated-sources/**` and `build/generated/**`,
 /// as sorted `/`-separated paths relative to `root`.
-fn generated_files(root: &Path) -> Vec<String> {
+pub fn generated_files(root: &Path) -> Vec<String> {
     let walk_root = root.to_path_buf();
     let mut walker = ignore::WalkBuilder::new(root);
     walker.standard_filters(false).filter_entry(move |e| {
@@ -204,11 +205,30 @@ pub fn enrich_sources(
 /// built (extraction, SCIP linking), then [`apply`](Prepared::apply).
 #[derive(Debug)]
 pub struct Prepared {
-    parsed: Vec<FileFacts>,
-    generated: Vec<FileFacts>,
+    parsed: Vec<Arc<FileFacts>>,
+    generated: Vec<Arc<FileFacts>>,
 }
 
 impl Prepared {
+    /// Combines per-file preparations without parsing sources again.
+    pub fn combine<'a>(parts: impl IntoIterator<Item = &'a Prepared>) -> Prepared {
+        let mut prepared = Prepared {
+            parsed: Vec::new(),
+            generated: Vec::new(),
+        };
+        for part in parts {
+            prepared.parsed.extend(part.parsed.iter().cloned());
+            prepared.generated.extend(part.generated.iter().cloned());
+        }
+        prepared
+            .parsed
+            .sort_by(|a, b| a.file.split('/').cmp(b.file.split('/')));
+        prepared
+            .generated
+            .sort_by(|a, b| a.file.split('/').cmp(b.file.split('/')));
+        prepared
+    }
+
     /// Adds the facts to `b`, which must hold the entities extracted from
     /// the same sources: [`enrich_files`] in two steps.
     pub fn apply(&self, b: &mut ModelBuilder) -> JavaStats {
@@ -248,18 +268,18 @@ pub fn prepare_sources(
 ) -> anyhow::Result<Prepared> {
     let mut kept: Vec<&(&str, &str)> = sources.iter().filter(|(rel, _)| eligible(rel)).collect();
     kept.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
-    let parsed: Vec<FileFacts> = kept
+    let parsed: Vec<Arc<FileFacts>> = kept
         .par_iter()
-        .map(|(rel, src)| parse_source(rel, src))
+        .map(|(rel, src)| parse_source(rel, src).map(Arc::new))
         .collect::<anyhow::Result<_>>()?;
     let mut gen_sorted: Vec<&(&str, &str)> = generated
         .iter()
         .filter(|(rel, _)| rel.ends_with(".java"))
         .collect();
     gen_sorted.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
-    let generated: Vec<FileFacts> = gen_sorted
+    let generated: Vec<Arc<FileFacts>> = gen_sorted
         .par_iter()
-        .filter_map(|(rel, src)| parse_source(rel, src).ok())
+        .filter_map(|(rel, src)| parse_source(rel, src).ok().map(Arc::new))
         .collect();
     Ok(Prepared { parsed, generated })
 }
@@ -283,7 +303,7 @@ struct TypeIndex<'a> {
 }
 
 impl<'a> TypeIndex<'a> {
-    fn new(files: &'a [FileFacts]) -> Self {
+    fn new(files: &'a [Arc<FileFacts>]) -> Self {
         let mut idx = TypeIndex {
             dotted: HashMap::new(),
             simple: HashMap::new(),
@@ -440,8 +460,8 @@ fn suffix_of(m: &MethodDecl) -> String {
 fn http(
     b: &mut ModelBuilder,
     ents: &Entities,
-    parsed: &[FileFacts],
-    generated: &[FileFacts],
+    parsed: &[Arc<FileFacts>],
+    generated: &[Arc<FileFacts>],
     index: &TypeIndex,
     stats: &mut JavaStats,
 ) {
@@ -553,7 +573,7 @@ fn http(
 // ---- GWT RPC ----
 
 /// Interfaces that extend `RemoteService`, directly or through parsed interfaces.
-fn remote_services(parsed: &[FileFacts], index: &TypeIndex) -> HashSet<String> {
+fn remote_services(parsed: &[Arc<FileFacts>], index: &TypeIndex) -> HashSet<String> {
     let mut remote: HashSet<String> = HashSet::new();
     let mut supers: Vec<(&str, Vec<&str>)> = Vec::new();
     for fs in parsed {
@@ -593,7 +613,7 @@ struct Hierarchy<'a> {
 }
 
 impl<'a> Hierarchy<'a> {
-    fn new(parsed: &'a [FileFacts], index: &'a TypeIndex<'a>) -> Self {
+    fn new(parsed: &'a [Arc<FileFacts>], index: &'a TypeIndex<'a>) -> Self {
         let mut subs: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut supers: HashMap<&str, Vec<&str>> = HashMap::new();
         for fs in parsed {
@@ -634,7 +654,7 @@ impl<'a> Hierarchy<'a> {
 
     /// Classes with an unresolved supertype named like an interface that is
     /// not in the project (another root, a library).
-    fn implementations_by_name(&self, parsed: &'a [FileFacts], simple: &str) -> Vec<&'a str> {
+    fn implementations_by_name(&self, parsed: &'a [Arc<FileFacts>], simple: &str) -> Vec<&'a str> {
         let mut out = Vec::new();
         for fs in parsed {
             for t in fs.types.iter().filter(|t| !t.interface) {
@@ -743,7 +763,7 @@ fn service_of(
 fn rpc(
     b: &mut ModelBuilder,
     ents: &Entities,
-    parsed: &[FileFacts],
+    parsed: &[Arc<FileFacts>],
     index: &TypeIndex,
     stats: &mut JavaStats,
 ) {
@@ -823,7 +843,7 @@ fn rpc(
     }
 }
 
-fn run(b: &mut ModelBuilder, parsed: &[FileFacts], generated: &[FileFacts]) -> JavaStats {
+fn run(b: &mut ModelBuilder, parsed: &[Arc<FileFacts>], generated: &[Arc<FileFacts>]) -> JavaStats {
     let mut stats = JavaStats {
         files: parsed.len(),
         generated_files: generated.len(),

@@ -4,6 +4,13 @@
 
 ### Added
 
+- `model_factory::IncrementalBuild`: retained, in-memory builds across git
+  checkouts and working-tree edits. Reuses unchanged tree-sitter fragments,
+  compiled queries, language-enricher preparations and decoded SCIP indexes;
+  no-op updates skip the build. Returns owned path/entity/relation deltas
+  (including sites/flags), without state files. Changed builds still globally
+  compose/link; stale semantic indexes must be refreshed, and failed updates
+  preserve the preceding model. See docs/usage.md, "Retained builds".
 - Binary model format (`model_core::binary`, design §3.4):
   `Model::write_binary`/`read_binary` save and reload the frozen columns
   without the builder. On a 220k-entity, 5M-site model it is 199 MiB instead

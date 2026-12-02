@@ -104,19 +104,45 @@ impl Index {
 
 /// Adds the endpoints of `files` (`(relative path, source)`) to `b`.
 pub fn enrich_sources(b: &mut ModelBuilder, files: &[(String, String)]) -> PythonStats {
+    let prepared: Vec<Prepared> = files
+        .iter()
+        .filter(|(p, _)| p.ends_with(".py"))
+        .map(|(p, src)| prepare_source(p, src))
+        .collect();
+    enrich_prepared(b, prepared.iter())
+}
+
+/// Parsed endpoints of one file; ownership is resolved when applied.
+pub struct Prepared {
+    path: String,
+    endpoints: Vec<Endpoint>,
+}
+
+pub fn prepare_source(path: &str, src: &str) -> Prepared {
+    Prepared {
+        path: path.into(),
+        endpoints: endpoints(src),
+    }
+}
+
+/// Applies retained endpoints to the current model, in path order.
+pub fn enrich_prepared<'a>(
+    b: &mut ModelBuilder,
+    files: impl IntoIterator<Item = &'a Prepared>,
+) -> PythonStats {
     let kind = declare_kinds(b);
     let index = Index::new(b);
     let lang = language();
     let mut stats = PythonStats::default();
     let mut seen: HashMap<String, u32> = HashMap::new();
-    let mut files: Vec<&(String, String)> =
-        files.iter().filter(|(p, _)| p.ends_with(".py")).collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, src) in files {
+    let mut files: Vec<&Prepared> = files.into_iter().collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in files {
+        let path = &file.path;
         stats.files += 1;
         let file_key = SymbolKey::for_file(&lang, path);
         let file_id = b.get(&file_key.to_string());
-        for e in endpoints(src) {
+        for e in &file.endpoints {
             let handler = e
                 .handler_name_at
                 .and_then(|r| index.at.get(&(path.clone(), r.start_line, r.start_col)))
@@ -182,6 +208,22 @@ pub fn enrich(
     keep: &dyn Fn(&str) -> bool,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<PythonStats> {
+    let mut files = Vec::new();
+    for rel in source_files(root)? {
+        if !keep(&rel) {
+            continue;
+        }
+        let p = root.join(&rel);
+        match std::fs::read_to_string(&p) {
+            Ok(src) => files.push((rel, src)),
+            Err(e) => warnings.push(format!("cannot read {}: {e}", p.display())),
+        }
+    }
+    Ok(enrich_sources(b, &files))
+}
+
+/// Python sources read by [`enrich`], relative to `root`, in path order.
+pub fn source_files(root: &Path) -> anyhow::Result<Vec<String>> {
     let mut walker = ignore::WalkBuilder::new(root);
     walker.filter_entry(|e| {
         !e.file_type().is_some_and(|t| t.is_dir())
@@ -197,19 +239,9 @@ pub fn enrich(
             .unwrap_or(p)
             .to_string_lossy()
             .replace('\\', "/");
-        Some((rel, p.to_path_buf()))
+        Some(rel)
     })
     .with_context(|| format!("walking {}", root.display()))?;
     paths.sort();
-    let mut files = Vec::new();
-    for (rel, p) in paths {
-        if !keep(&rel) {
-            continue;
-        }
-        match std::fs::read_to_string(&p) {
-            Ok(src) => files.push((rel, src)),
-            Err(e) => warnings.push(format!("cannot read {}: {e}", p.display())),
-        }
-    }
-    Ok(enrich_sources(b, &files))
+    Ok(paths)
 }

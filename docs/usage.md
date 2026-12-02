@@ -379,6 +379,69 @@ one there is simply no cache. If the blob ids cannot be computed,
 `extract_fragments` returns a warning and parses everything. Lower level:
 `Extractor`, `load_fragments`, `FragmentSet::{insert, remove, compose}`.
 
+### Retained builds across checkouts (no state files)
+
+For a long-lived client, use `model_factory::IncrementalBuild` instead of
+calling `build` repeatedly:
+
+```rust,no_run
+use std::path::Path;
+use model_factory::{BuildOptions, IncrementalBuild};
+
+let mut live = IncrementalBuild::new(
+    Path::new("/path/to/repository"),
+    BuildOptions::default(),
+    &|_| {},
+)?;
+// The caller checks out another commit, or edits the working tree.
+let update = live.update(&|_| {})?;
+println!("parsed {}, reused {}", update.fragments.extracted, update.fragments.reused);
+println!("added: {:?}", update.changes.entities.added);
+println!("removed: {:?}", update.changes.entities.removed);
+println!("modified: {:?}", update.changes.entities.modified);
+let model = live.model();
+# anyhow::Ok(())
+```
+
+- The initial build retains compiled queries, per-file tree-sitter fragments,
+  parsed Java/Python/TypeScript enrichment facts, and decoded SCIP indexes.
+  Keep this object alive; a saved frozen `Model` alone does not hold those inputs.
+- Updates compare git blob IDs (including working-tree edits and untracked
+  files), parse only changed/new source files, and remove deleted/ignored files.
+  Generated Java sources and ignored SCIP outputs are watched too.
+- An unchanged checkout returns `rebuilt = false`, empty deltas and zero
+  parsing counts, without recomposing the model. Input detection still scans
+  paths; untracked/ignored inputs, including SCIP outputs, are hashed.
+- A changed build globally recomposes the compact model, reapplies enrichment
+  facts and relinks references, including callers in unchanged files. This is
+  **file-granular incremental parsing**, not in-place graph patching or
+  tree-sitter byte-edit/AST reuse. Composition, linking and delta comparison
+  still cost work proportional to the whole model. The Pharo frontend still
+  reads its whole root on changed builds.
+- `update.files` reports added/removed/modified input paths (including config
+  and index files). `update.changes` reports entity keys and added/removed/
+  modified relations, including occurrence ranges and access flags. An entity's
+  own properties/parent/ranges determine `entities.modified`; changed edges
+  appear separately. Renames are remove+add; numeric IDs are model-local.
+- The report owns its data and survives later updates. No update history,
+  snapshot, fragment or document cache is written to disk; cache-related
+  `BuildOptions` fields are disabled by this API. Normal indexer outputs may
+  still be written when indexing is enabled. `live.build()` exposes the latest
+  successful build and warnings; `update.enrichments` counts preparations
+  reused/read on this update.
+- SCIP cannot safely be patched from syntax alone. Changed non-SCIP inputs
+  conservatively invalidate existing semantic indexes, even for config changes
+  or deletions that timestamp-based staleness misses. With the library default
+  `Reindex::IfStale` (or `Always`), unchanged indexes are regenerated.
+  Alternatively regenerate the index externally before updating: changed index
+  content is accepted without rerunning the indexer. `Never`/`IfMissing` reject
+  changed inputs with unchanged index content rather than returning stale
+  semantic relations. A compiler/indexer may still need a full project run;
+  this API does not make the external indexer incremental.
+- Updates are transactional in memory: an error preserves the preceding model
+  and baseline for a retry (external indexer side effects are not rolled back).
+  Do not mutate sources concurrently with an update.
+
 ## 6. Moose JSON
 
 **Export and load in Moose.**
