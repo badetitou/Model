@@ -564,6 +564,29 @@ fn incremental_scip_requires_fresh_semantics_and_errors_are_retryable() {
 }
 
 #[test]
+fn incremental_tolerates_non_utf8_sources() {
+    let root = tree("incremental-latin1", &[("A.java", "class A {}")]);
+    sh_git(&root, &["init", "-q"]);
+    let opts = BuildOptions {
+        scip: false,
+        ..offline()
+    };
+    let mut inc = crate::IncrementalBuild::new(&root, opts, &|_| {}).unwrap();
+    std::fs::write(root.join("B.java"), b"// caf\xe9\nclass B {}").unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.added, ["B.java"]);
+    assert!(
+        update
+            .changes
+            .entities
+            .added
+            .iter()
+            .any(|k| k.contains("B#"))
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn incremental_working_tree_additions_ignore_changes_and_empty_project() {
     let root = tree("incremental-untracked", &[("A.java", "class A {}")]);
     sh_git(&root, &["init", "-q"]);

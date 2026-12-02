@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 /// Value of [`GraphProjection::schema`].
 pub const SCHEMA: &str = "model.graph/1";
 /// Value of [`GraphSummary::producer`].
-pub const PRODUCER: &str = "model 0.10.0";
+pub const PRODUCER: &str = "model 0.10.1";
 
 /// What to include in a [`GraphProjection`]. By default everything is
 /// included; `None` for `kinds`/`provenance` means no filter.

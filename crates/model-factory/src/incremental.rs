@@ -443,8 +443,8 @@ fn prepare<T>(
         stats.reused += 1;
         return Ok(facts.clone());
     }
-    let source =
-        std::fs::read_to_string(root.join(path)).with_context(|| format!("reading {path}"))?;
+    let bytes = std::fs::read(root.join(path)).with_context(|| format!("reading {path}"))?;
+    let source = String::from_utf8_lossy(&bytes);
     let facts = Arc::new(parse(path, &source)?);
     cache.insert(path.into(), (id.clone(), facts.clone()));
     stats.extracted += 1;

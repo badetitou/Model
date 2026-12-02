@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.10.1 — 2026-12-02
+
+### Fixed
+
+- Incremental builds no longer fail on source files that are not valid UTF-8
+  (`stream did not contain valid UTF-8`); they are decoded lossily, as the Java
+  enricher already did.
+
 ## 0.10.0 — 2026-12-02
 
 Retained incremental builds reuse unchanged source fragments, queries,
