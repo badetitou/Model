@@ -15,6 +15,28 @@ type Analysis {
 }
 
 """
+One JSON argument accepted by a registered analysis.
+"""
+type AnalysisArgument {
+	name: String!
+	description: String!
+	required: Boolean!
+}
+
+"""
+A registered analysis: what it computes and the JSON arguments it accepts.
+"""
+type AnalysisDefinition {
+	name: String!
+	description: String!
+	result: String!
+	"""
+	Accepted JSON arguments.
+	"""
+	arguments: [AnalysisArgument!]!
+}
+
+"""
 Entities of the kind `annotation`, a refinement of `Variable`.
 """
 type Annotation implements Entity {
@@ -2981,9 +3003,22 @@ type Query {
 	"""
 	languages: [String!]!
 	"""
-	Analyses of the whole model: metrics, cycles, unused entities, most connected entities.
+	Analyses of the whole model: metrics, cycles, unused entities, most connected entities. `Query.analyses` lists the registered analyses and `Query.runAnalysis` runs one by name.
 	"""
 	analysis: Analysis!
+	"""
+	The registered analyses: name, description, result and accepted JSON arguments.
+	"""
+	analyses: [AnalysisDefinition!]!
+	"""
+	Run a registered analysis by name; `args` is its JSON argument object. `Query.analyses` lists the names and their arguments.
+	"""
+	runAnalysis(		name: String!,
+		"""
+		Arguments, as described by the analysis's `arguments`.
+		"""
+		args: JSON
+	): JSON!
 	stats: Stats!
 	"""
 	An entity by `key` (stable) or `id` (this model only).

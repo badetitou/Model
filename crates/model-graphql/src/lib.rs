@@ -16,9 +16,12 @@
 //! clients use as a concept's by-id lookup. The schema is built from the
 //! model, so `model-graphql --schema` prints the one of a given model.
 //!
-//! Analyses (`model-analysis`) are read in two shapes (`analysis.rs`): per-entity facts are fields of
-//! `Entity` (`inDegree`, `outDegree`, `isUnused`, `inCycle`), and results about the whole model live
-//! under `Query.analysis` (`metrics`, `cycles`, `unused`, `mostConnected`). They run once, on first use.
+//! Analyses (`model-analysis`) are read in three shapes (`analysis.rs`):
+//! per-entity facts are fields of `Entity` (`inDegree`, `outDegree`, `isUnused`, `inCycle`);
+//! results about the whole model live under `Query.analysis` (`metrics`, `cycles`, `unused`,
+//! `mostConnected`); and every registered analysis is discoverable through `Query.analyses`
+//! and runnable with `Query.runAnalysis(name, args)`, which takes and returns JSON. They run
+//! once, on first use, or when `runAnalysis` is called.
 //!
 //! `OnDemand` serves the same schema without building a model up front: each
 //! request's selection set is mapped to the traits it needs and a

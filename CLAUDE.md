@@ -105,7 +105,10 @@ Structure (`../Structure`), its first client.
   `graphql_type`/`graphql_root`; invalid or clashing names fall back to the
   archetype type), `lib.rs` (`schema(model)`, `router`: GraphiQL `/`, API
   `/graphql`), `main.rs` (bin: build or load JSON, serve; `--schema [input]`;
-  `--no-cache` on fixtures). `ondemand.rs` (`OnDemand`, `requirement_of`:
+  `--no-cache` on fixtures). `analysis.rs` also registers the analyses as a
+  table: `Query.analyses` discovery and `Query.runAnalysis(name, args)` with
+  JSON arguments, next to the typed `Query.analysis` namespace and per-entity
+  facts. `ondemand.rs` (`OnDemand`, `requirement_of`:
   selection set → traits → session; an unknown root field is a typed concept,
   structure layer only; `--on-demand`). No language or kind name in `src/` (a
   test checks): concepts come from data, `kinds.json`/`define_kind` (issue #16).

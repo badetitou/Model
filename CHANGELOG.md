@@ -4,6 +4,14 @@
 
 ### Added
 
+- GraphQL analysis registry: `Query.analyses` lists the analyses available from
+  `model-analysis` (name, description, result, accepted JSON arguments) and
+  `Query.runAnalysis(name, args)` runs one, returning JSON.
+  `metrics`, `code-metrics`, `cycles` (with `minSize`), `unused`, `degrees`
+  (with `kinds`, `provenance`, `weighted`), `communities`, `explain`, `path`,
+  `impact` and `interface-calls` are available; entity and seed arguments take
+  stable keys, and `limit: 0` means no limit. Unknown names, arguments and
+  malformed values are GraphQL errors.
 - Binary model format (`model_core::binary`, design §3.4):
   `Model::write_binary`/`read_binary` save and reload the frozen columns
   without the builder. On a 220k-entity, 5M-site model it is 199 MiB instead

@@ -189,6 +189,8 @@ const RESERVED_TYPES: &[&str] = &[
     "Site",
     "Stats",
     "Analysis",
+    "AnalysisDefinition",
+    "AnalysisArgument",
     "Metrics",
     "Cycles",
     "Cycle",
@@ -206,6 +208,8 @@ const RESERVED_ROOTS: &[&str] = &[
     "languages",
     "stats",
     "analysis",
+    "analyses",
+    "runAnalysis",
     "entity",
     "file",
     "entityByKey",
@@ -1359,6 +1363,8 @@ fn query_object(concepts: &[Concept]) -> Object {
             .description("Languages present."),
         )
         .field(crate::analysis::root_field())
+        .field(crate::analysis::definitions_field())
+        .field(crate::analysis::run_field())
         .field(Field::new("stats", TypeRef::named_nn("Stats"), |_| {
             FieldFuture::new(async move { Ok(Some(FieldValue::owned_any(()))) })
         }))

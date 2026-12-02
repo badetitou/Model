@@ -759,8 +759,14 @@ counts (4 ms).
 
 `--on-demand` serves the same schema without a model built up front (§4.1): the schema is built per model, and a root field the selection analysis does not know is a typed concept's list, which needs the structure layer only.
 
-Next: expose registered analyses as `analysis(name, args)` fields now that
-`model-analysis` exists, plus subscriptions for incremental rebuilds.
+Every registered analysis is also exposed generically: `Query.analyses` lists
+the name, description, result and accepted JSON arguments, and
+`Query.runAnalysis(name, args)` runs one (metrics, code metrics, cycles, unused,
+degrees, communities, explain, path, impact, interface calls) and returns JSON.
+The typed `Query.analysis` namespace stays for clients that want schema-typed
+results; both read the same `model-analysis` code.
+
+Next: subscriptions for incremental rebuilds.
 
 ## 9. Migration of Structure
 

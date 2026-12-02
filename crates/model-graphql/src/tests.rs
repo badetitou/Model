@@ -1065,3 +1065,111 @@ async fn analysis_namespace_answers_for_the_whole_model() {
     assert_eq!(unused, ["forgotten"]);
     assert_eq!(a["mostConnected"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn analysis_registry_lists_and_runs_by_name() {
+    let s = analysed();
+    let d = run(
+        &s,
+        r#"{ analyses { name description result arguments { name required } } }"#,
+    )
+    .await;
+    let definitions = d["analyses"].as_array().unwrap();
+    let definition = |name: &str| {
+        definitions
+            .iter()
+            .find(|d| d["name"] == name)
+            .unwrap_or_else(|| panic!("analysis {name} is not registered"))
+    };
+    assert!(
+        definition("metrics")["arguments"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(definition("cycles")["arguments"][1]["name"], "minSize");
+    assert_eq!(definition("path")["arguments"][0]["required"], true);
+    assert!(
+        definition("communities")["description"]
+            .as_str()
+            .unwrap()
+            .contains("partition")
+    );
+
+    let d = run(
+        &s,
+        r#"{ runAnalysis(name: "cycles", args: { minSize: 2 }) }"#,
+    )
+    .await;
+    assert_eq!(d["runAnalysis"]["count"], 1);
+    assert_eq!(d["runAnalysis"]["components"][0]["size"], 2);
+    let names: Vec<&str> = d["runAnalysis"]["components"][0]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"ping") && names.contains(&"pong"));
+
+    let d = run(
+        &s,
+        r#"{ runAnalysis(name: "degrees", args: { kinds: ["calls"], limit: 2 }) }"#,
+    )
+    .await;
+    assert!(d["runAnalysis"]["count"].as_u64().unwrap() >= 2);
+    assert_eq!(d["runAnalysis"]["ranked"].as_array().unwrap().len(), 2);
+
+    let methods = run(&s, "{ methods { nodes { key name } } }").await;
+    let key = |name: &str| {
+        methods["methods"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == name)
+            .and_then(|m| m["key"].as_str())
+            .unwrap()
+            .to_string()
+    };
+    let query = format!(
+        r#"{{ runAnalysis(name: "path", args: {{ from: {}, to: {} }}) }}"#,
+        serde_json::to_string(&key("ping")).unwrap(),
+        serde_json::to_string(&key("pong")).unwrap(),
+    );
+    let d = run(&s, &query).await;
+    assert_eq!(d["runAnalysis"]["found"], true);
+    assert_eq!(d["runAnalysis"]["nodes"].as_array().unwrap().len(), 2);
+
+    let ping = serde_json::to_string(&key("ping")).unwrap();
+    let query = format!(r#"{{ runAnalysis(name: "explain", args: {{ entity: {ping} }}) }}"#);
+    let d = run(&s, &query).await;
+    assert_eq!(d["runAnalysis"]["entity"]["name"], "ping");
+    assert!(d["runAnalysis"]["outDegree"].as_u64().unwrap() >= 1);
+
+    let query = format!(
+        r#"{{ runAnalysis(name: "impact", args: {{ seeds: [{ping}], direction: "callees" }}) }}"#
+    );
+    let d = run(&s, &query).await;
+    assert!(d["runAnalysis"]["count"].as_u64().unwrap() >= 1);
+    assert_eq!(d["runAnalysis"]["reached"][0]["distance"], 0);
+}
+
+#[tokio::test]
+async fn analysis_registry_rejects_unknown_names_and_arguments() {
+    let s = analysed();
+    let e = errors(&s, r#"{ runAnalysis(name: "nope") }"#).await;
+    assert!(e.iter().any(|m| m.contains("unknown analysis")), "{e:?}");
+
+    let e = errors(
+        &s,
+        r#"{ runAnalysis(name: "cycles", args: { minSize: 2, nope: 1 }) }"#,
+    )
+    .await;
+    assert!(e.iter().any(|m| m.contains("unknown argument")), "{e:?}");
+
+    let e = errors(&s, r#"{ runAnalysis(name: "path") }"#).await;
+    assert!(
+        e.iter().any(|m| m.contains("needs the argument `from`")),
+        "{e:?}"
+    );
+}
