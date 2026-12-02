@@ -82,7 +82,7 @@ top-level sections.
 
 | Field | Meaning |
 |---|---|
-| `producer` | Fixed string `model 0.9.0`; no timestamp. |
+| `producer` | Fixed string `model 0.10.0`; no timestamp. |
 | `entities` | Number of emitted nodes. |
 | `relations` | Number of emitted edges. |
 | `sites` | Number of **emitted** sites (`0` with `--no-sites`), not the model's raw site count. |
@@ -162,7 +162,7 @@ present.
 {
   "schema": "model.graph/1",
   "summary": {
-    "producer": "model 0.9.0",
+    "producer": "model 0.10.0",
     "entities": 3,
     "relations": 1,
     "sites": 2,

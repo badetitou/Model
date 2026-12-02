@@ -766,7 +766,7 @@ What to look for:
   such as `Money` has a stable key as `id` (`model java . . shop/model/Money#`
   in this sample), `kind` `class` and `fine_kind` `record`. Its `line` is
   **1-based**, unlike the 0-based `range` in `/tmp/shop.json`.
-- `summary` reports `producer` (`model 0.9.0`), the `entities`, `relations`,
+- `summary` reports `producer` (`model 0.10.0`), the `entities`, `relations`,
   `sites`, `communities` and `modularity` counts, and the `options` used.
   Community ids are numbers, and node `community` holds that number.
 - Externals from scenario a (`String`, `List`, `Map`, `Exception`, `HashMap`)

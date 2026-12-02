@@ -12,8 +12,14 @@
 //!
 //! The crates are re-exported for direct use.
 
+mod incremental;
+pub use incremental::{
+    EntityChanges, FileChanges, IncrementalBuild, ModelChanges, RelationChange, Update,
+};
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::bail;
 
@@ -249,6 +255,15 @@ pub fn build(
     opts: &BuildOptions,
     progress: &dyn Fn(Progress),
 ) -> anyhow::Result<Build> {
+    build_inner(root, opts, progress, None)
+}
+
+fn build_inner(
+    root: &Path,
+    opts: &BuildOptions,
+    progress: &dyn Fn(Progress),
+    mut memory: Option<&mut incremental::BuildState>,
+) -> anyhow::Result<Build> {
     let step = |step: &'static str, pct: u8, detail: Option<String>| {
         progress(Progress { step, pct, detail })
     };
@@ -303,7 +318,7 @@ pub fn build(
         .iter()
         .map(|j| jobs.iter().filter(|o| o.root == j.root).count() > 1)
         .collect();
-    let mut indexes: Vec<(Job, ScipIndex, IndexOrigin)> = Vec::new();
+    let mut indexes: Vec<(Job, Arc<ScipIndex>, IndexOrigin)> = Vec::new();
     let n = jobs.len().max(1);
     for (i, job) in jobs.into_iter().enumerate() {
         let base = 5 + (i * 55 / n) as u8;
@@ -327,7 +342,15 @@ pub fn build(
             .as_deref()
             .and_then(|app| DocumentCache::for_repo(&abs, app, &tag));
 
-        let mut got: Option<(ScipIndex, IndexOrigin)> = None;
+        let prepare_index = |mut idx: ScipIndex| {
+            idx.prefix_paths(&job.root.to_string_lossy().replace('\\', "/"));
+            if opts.scope.is_some() {
+                idx.documents
+                    .retain(|d| in_scope(opts.scope.as_deref(), &d.relative_path));
+            }
+            Arc::new(idx)
+        };
+        let mut got: Option<(Arc<ScipIndex>, IndexOrigin)> = None;
         let compose = opts.from_cache
             && opts.index.reindex != Reindex::Always
             && !abs.join(&output).is_file();
@@ -335,20 +358,24 @@ pub fn build(
             match c.compose(&abs, &exts) {
                 Ok(Some((idx, coverage))) => {
                     warnings.push(format!("{}: {}", shown(&job.root), coverage.warning()));
-                    got = Some((idx, IndexOrigin::Cache(coverage)));
+                    got = Some((prepare_index(idx), IndexOrigin::Cache(coverage)));
                 }
                 Ok(None) => {}
                 Err(e) => warnings.push(format!("cannot reuse cached SCIP documents: {e:#}")),
             }
         }
         if got.is_none() {
+            let mut index_opts = opts.index.clone();
+            if let Some(state) = memory.as_deref_mut() {
+                state.index_options(&abs.join(&output), &mut index_opts)?;
+            }
             let ensured = model_index::ensure_index(
                 &abs,
                 job.indexer,
                 &exts,
                 &output,
                 job.custom.as_ref(),
-                &opts.index,
+                &index_opts,
                 &mut |w| warnings.push(w),
                 &mut |pct, d| {
                     let pct = base + (u32::from(pct) * u32::from(span) / 100) as u8;
@@ -361,7 +388,11 @@ pub fn build(
                 {
                     warnings.push(format!("cannot cache SCIP documents: {e:#}"));
                 }
-                match model_scip::load(&path) {
+                let loaded = match memory.as_deref_mut() {
+                    Some(state) => state.load_index(&path, prepare_index),
+                    None => model_scip::load(&path).map(prepare_index),
+                };
+                match loaded {
                     Ok(idx) => {
                         let origin = match source {
                             IndexSource::Reused => IndexOrigin::Reused,
@@ -370,16 +401,25 @@ pub fn build(
                         };
                         got = Some((idx, origin));
                     }
-                    Err(e) => warnings.push(format!("{e:#}; using tree-sitter only")),
+                    Err(e) => {
+                        if memory.is_some() {
+                            return Err(e);
+                        }
+                        warnings.push(format!("{e:#}; using tree-sitter only"));
+                    }
                 }
+            } else if memory
+                .as_ref()
+                .is_some_and(|s| s.requires_index(&abs.join(&output)))
+            {
+                bail!(
+                    "cannot refresh the SCIP index in {}: {}",
+                    abs.display(),
+                    warnings.join("\n")
+                );
             }
         }
-        if let Some((mut idx, origin)) = got {
-            idx.prefix_paths(&job.root.to_string_lossy().replace('\\', "/"));
-            if opts.scope.is_some() {
-                idx.documents
-                    .retain(|d| in_scope(opts.scope.as_deref(), &d.relative_path));
-            }
+        if let Some((idx, origin)) = got {
             indexes.push((job, idx, origin));
         }
     }
@@ -421,14 +461,22 @@ pub fn build(
     // The Java enricher reads and parses the sources again: that needs no
     // builder, so it runs while extraction, composition and linking (mostly
     // one thread) build the model, and is applied after linking.
-    let java_prep = detection
+    let has_java = detection
         .languages
         .iter()
-        .any(|l| l.language.as_str() == "java")
-        .then(|| {
-            let (root, listed) = (root.to_path_buf(), listed.clone());
-            std::thread::spawn(move || lang_java::prepare_files(&root, &listed))
-        });
+        .any(|l| l.language.as_str() == "java");
+    let java_retained = if has_java {
+        memory
+            .as_deref_mut()
+            .map(|state| state.prepare_java(root, &listed))
+            .transpose()?
+    } else {
+        None
+    };
+    let java_prep = (has_java && memory.is_none()).then(|| {
+        let (root, listed) = (root.to_path_buf(), listed.clone());
+        std::thread::spawn(move || lang_java::prepare_files(&root, &listed))
+    });
     let mut fragments = LoadStats::default();
     let mut b = ModelBuilder::new();
     let mut extracted = Vec::new();
@@ -446,17 +494,19 @@ pub fn build(
             languages: Some(langs.clone()),
             match_limit: opts.match_limit,
         };
-        let (set, load, warning) = extract_listed(
-            root,
-            &eo,
-            fragment_cache.as_ref(),
-            listed.iter().filter(|f| in_scope(opts.scope.as_deref(), f)),
-        )?;
-        warnings.extend(warning);
+        let files = || listed.iter().filter(|f| in_scope(opts.scope.as_deref(), f));
+        let (mut st, load) = match memory.as_deref_mut() {
+            Some(state) => state.extract(&mut b, root, &eo, files())?,
+            None => {
+                let (set, load, warning) =
+                    extract_listed(root, &eo, fragment_cache.as_ref(), files())?;
+                warnings.extend(warning);
+                (set.compose(&mut b, eo.relations), load)
+            }
+        };
         fragments.reused += load.reused;
         fragments.extracted += load.extracted;
         fragments.unreadable += load.unreadable;
-        let mut st = set.compose(&mut b, eo.relations);
         st.unreadable = load.unreadable;
         extracted.push((langs, !with_index, st));
     }
@@ -479,12 +529,15 @@ pub fn build(
         .iter()
         .any(|l| l.language.as_str() == "python")
     {
-        Some(lang_python::enrich(
-            &mut b,
-            root,
-            &|p| in_scope(opts.scope.as_deref(), p),
-            &mut warnings,
-        )?)
+        Some(match memory.as_deref_mut() {
+            Some(state) => state.enrich_python(&mut b, root, opts.scope.as_deref())?,
+            None => lang_python::enrich(
+                &mut b,
+                root,
+                &|p| in_scope(opts.scope.as_deref(), p),
+                &mut warnings,
+            )?,
+        })
     } else {
         None
     };
@@ -528,7 +581,10 @@ pub fn build(
         .iter()
         .any(|l| l.language.as_str() == "typescript")
     {
-        Some(lang_typescript::enrich(&mut b, root, &mut warnings))
+        Some(match memory {
+            Some(state) => state.enrich_typescript(&mut b, root)?,
+            None => lang_typescript::enrich(&mut b, root, &mut warnings),
+        })
     } else {
         None
     };
@@ -539,7 +595,7 @@ pub fn build(
                 .map_err(|_| anyhow::anyhow!("the Java enricher panicked"))??;
             Some(prepared.apply(&mut b))
         }
-        None => None,
+        None => java_retained.map(|prepared| prepared.apply(&mut b)),
     };
 
     step("building", 95, None);

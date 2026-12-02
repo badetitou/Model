@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-02
+
+Retained incremental builds reuse unchanged source fragments, queries,
+enricher preparations and SCIP indexes across updates. This release also adds
+binary model files and a GraphQL analysis registry, with faster SCIP imports
+and support for scip-java's typed range encoding.
+
 ### Added
 
 - GraphQL analysis registry: `Query.analyses` lists the analyses available from
@@ -12,6 +19,13 @@
   `impact` and `interface-calls` are available; entity and seed arguments take
   stable keys, and `limit: 0` means no limit. Unknown names, arguments and
   malformed values are GraphQL errors.
+- `model_factory::IncrementalBuild`: retained, in-memory builds across git
+  checkouts and working-tree edits. Reuses unchanged tree-sitter fragments,
+  compiled queries, language-enricher preparations and decoded SCIP indexes;
+  no-op updates skip the build. Returns owned path/entity/relation deltas
+  (including sites/flags), without state files. Changed builds still globally
+  compose/link; stale semantic indexes must be refreshed, and failed updates
+  preserve the preceding model. See docs/usage.md, "Retained builds".
 - Binary model format (`model_core::binary`, design §3.4):
   `Model::write_binary`/`read_binary` save and reload the frozen columns
   without the builder. On a 220k-entity, 5M-site model it is 199 MiB instead

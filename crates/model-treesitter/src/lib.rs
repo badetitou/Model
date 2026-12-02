@@ -250,11 +250,21 @@ impl FragmentSet {
     /// Adds every fragment's entities to `b` and resolves their uses by
     /// name (`relations`; off when SCIP will link them).
     pub fn compose(&self, b: &mut ModelBuilder, relations: bool) -> ExtractStats {
-        let mut stats = ExtractStats::default();
-        let all: Vec<&Fragment> = self.fragments.values().collect();
-        apply::apply(b, &all, relations, &mut stats);
-        stats
+        compose_fragments(b, self.iter(), relations)
     }
+}
+
+/// Composes borrowed fragments in the supplied order, without cloning them.
+/// Use path order for the same result as [`FragmentSet::compose`].
+pub fn compose_fragments<'a>(
+    b: &mut ModelBuilder,
+    fragments: impl IntoIterator<Item = &'a Fragment>,
+    relations: bool,
+) -> ExtractStats {
+    let mut stats = ExtractStats::default();
+    let all: Vec<&Fragment> = fragments.into_iter().collect();
+    apply::apply(b, &all, relations, &mut stats);
+    stats
 }
 
 impl FromIterator<Fragment> for FragmentSet {
