@@ -401,6 +401,264 @@ fn cached_fragments_skip_extraction_and_give_the_same_model() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn incremental_checkout_reuses_fragments_and_updates_cross_file_relations() {
+    let root = tree(
+        "incremental-checkout",
+        &[
+            ("A.java", "class A { void run() { new B().go(); } }"),
+            ("B.java", "class B { void go() {} }"),
+            ("Gone.java", "class Gone {}"),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    sh_git(&root, &["add", "."]);
+    sh_git(
+        &root,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "before"],
+    );
+    let opts = BuildOptions {
+        scip: false,
+        ..offline()
+    };
+    let mut inc = crate::IncrementalBuild::new(&root, opts.clone(), &|_| {}).unwrap();
+    assert_eq!(inc.build().fragments.extracted, 3);
+    let old = json(inc.build());
+    let noop = inc.update(&|_| panic!("no-op must not build")).unwrap();
+    assert!(!noop.rebuilt);
+    assert!(noop.files.is_empty());
+    assert!(noop.changes.is_empty());
+    assert_eq!(noop.fragments, Default::default());
+
+    std::fs::write(root.join("B.java"), "class B { void stop() {} }").unwrap();
+    std::fs::remove_file(root.join("Gone.java")).unwrap();
+    std::fs::write(root.join("New.java"), "class New {}").unwrap();
+    sh_git(&root, &["add", "-A"]);
+    sh_git(
+        &root,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "after"],
+    );
+    sh_git(&root, &["checkout", "-q", "HEAD~1"]);
+    assert!(
+        !inc.update(&|_| {}).unwrap().rebuilt,
+        "same content at old commit"
+    );
+    sh_git(&root, &["checkout", "-q", "-"]);
+
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.added, ["New.java"]);
+    assert_eq!(update.files.removed, ["Gone.java"]);
+    assert_eq!(update.files.modified, ["B.java"]);
+    assert_eq!(
+        (update.fragments.reused, update.fragments.extracted),
+        (1, 2)
+    );
+    assert_eq!(
+        (update.enrichments.reused, update.enrichments.extracted),
+        (1, 2)
+    );
+    assert!(
+        update
+            .changes
+            .entities
+            .added
+            .iter()
+            .any(|k| k.contains("stop()"))
+    );
+    assert!(
+        update
+            .changes
+            .entities
+            .removed
+            .iter()
+            .any(|k| k.contains("go()"))
+    );
+    assert!(
+        update
+            .changes
+            .relations_removed
+            .iter()
+            .any(|r| r.kind == R::Calls)
+    );
+    assert_eq!(
+        json(inc.build()),
+        json(&build(&root, &opts, &|_| {}).unwrap())
+    );
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+    assert!(
+        !root.join(".git/model").exists(),
+        "no incremental state on disk"
+    );
+
+    sh_git(&root, &["checkout", "-q", "HEAD~1"]);
+    let back = inc.update(&|_| {}).unwrap();
+    assert_eq!((back.fragments.reused, back.fragments.extracted), (1, 2));
+    assert_eq!(json(inc.build()), old);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn incremental_scip_requires_fresh_semantics_and_errors_are_retryable() {
+    let root = tree(
+        "incremental-scip",
+        &[
+            ("pom.xml", ""),
+            ("A.java", A_JAVA),
+            (".gitignore", "*.scip\n"),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    let sym = |s: &str| format!("semanticdb maven m 1 app/{s}");
+    let docs = |method: &str| {
+        vec![(
+            "A.java",
+            vec![
+                occ(&sym("A#"), vec![2, 6, 7], 1),
+                occ(&sym("A#run()."), vec![3, 9, 12], 1),
+                occ(&sym(&format!("A#{method}().")), vec![4, 9, 11], 1),
+                occ(&sym(&format!("A#{method}().")), vec![3, 17, 19], 0),
+            ],
+        )]
+    };
+    write_index(&root, docs("go"));
+    let mut inc = crate::IncrementalBuild::new(&root, offline(), &|_| {}).unwrap();
+    let old = json(inc.build());
+    std::fs::write(root.join("A.java"), A_JAVA.replace("go", "to")).unwrap();
+    let error = inc.update(&|_| {}).unwrap_err();
+    assert!(error.to_string().contains("was not refreshed"), "{error:#}");
+    assert_eq!(json(inc.build()), old, "failure preserves previous model");
+
+    write_index(&root, docs("to"));
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.fragments.extracted, 1);
+    assert!(update.changes.entities.added.contains(&sym("A#to().")));
+    assert!(update.changes.entities.removed.contains(&sym("A#go().")));
+    assert!(update.changes.relations_added.iter().any(|r| {
+        r.kind == R::Calls && r.to == sym("A#to().") && r.provenance == Provenance::Scip
+    }));
+    assert_eq!(
+        json(inc.build()),
+        json(&build(&root, &offline(), &|_| {}).unwrap())
+    );
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+
+    // Index-only updates must not parse any source, including ignored indexes.
+    let mut changed = docs("to");
+    changed[0].1.push(occ(&sym("A#run()."), vec![4, 17, 20], 0));
+    write_index(&root, changed);
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.modified, ["index.scip"]);
+    assert_eq!(
+        (update.fragments.reused, update.fragments.extracted),
+        (1, 0)
+    );
+    assert!(!update.changes.relations_added.is_empty());
+    std::fs::write(root.join("index.scip"), [0xff]).unwrap();
+    let before_error = json(inc.build());
+    assert!(
+        inc.update(&|_| {}).is_err(),
+        "corrupt index must not silently degrade"
+    );
+    assert_eq!(json(inc.build()), before_error);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn incremental_working_tree_additions_ignore_changes_and_empty_project() {
+    let root = tree("incremental-untracked", &[("A.java", "class A {}")]);
+    sh_git(&root, &["init", "-q"]);
+    let opts = BuildOptions {
+        scip: false,
+        ..offline()
+    };
+    let mut inc = crate::IncrementalBuild::new(&root, opts.clone(), &|_| {}).unwrap();
+    std::fs::write(root.join("B.java"), "class B {}").unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.added, ["B.java"]);
+    assert_eq!(
+        (update.fragments.reused, update.fragments.extracted),
+        (1, 1)
+    );
+    std::fs::write(root.join(".gitignore"), "B.java\n").unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.removed, ["B.java"]);
+    assert!(
+        update
+            .changes
+            .entities
+            .removed
+            .iter()
+            .any(|k| k.contains("B#"))
+    );
+    assert_eq!(
+        json(inc.build()),
+        json(&build(&root, &opts, &|_| {}).unwrap())
+    );
+    std::fs::remove_file(root.join("A.java")).unwrap();
+    inc.update(&|_| {}).unwrap();
+    assert_eq!(inc.model().entity_count(), 0);
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn incremental_enrichers_reuse_facts_and_refresh_generated_inheritance() {
+    let root = tree(
+        "incremental-enrichers",
+        &[
+            (".gitignore", "target/\n"),
+            ("A.java", "class A implements Api { public void run() {} }"),
+            (
+                "target/generated-sources/Api.java",
+                "interface Api { @GetMapping(\"/old\") void run(); }",
+            ),
+            ("app.ts", "export class App { run() { fetch('/old'); } }"),
+            (
+                "app.py",
+                "from flask import Flask\napp = Flask(__name__)\n@app.get('/old')\ndef run(): pass\n",
+            ),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    let opts = BuildOptions {
+        scip: false,
+        ..offline()
+    };
+    let mut inc = crate::IncrementalBuild::new(&root, opts.clone(), &|_| {}).unwrap();
+    assert_eq!(
+        json(inc.build()),
+        json(&build(&root, &opts, &|_| {}).unwrap())
+    );
+    assert!(inc.model().entities().any(|e| e.name() == "GET /old"));
+
+    for (path, old, new, parsed_fragments) in [
+        ("app.ts", "/old", "/new-ts", 1),
+        ("target/generated-sources/Api.java", "/old", "/new-java", 0),
+        ("app.py", "/old", "/new-python", 1),
+    ] {
+        let text = std::fs::read_to_string(root.join(path)).unwrap();
+        std::fs::write(root.join(path), text.replace(old, new)).unwrap();
+        let update = inc.update(&|_| {}).unwrap();
+        assert_eq!(update.files.modified, [path]);
+        assert_eq!(update.fragments.extracted, parsed_fragments);
+        assert_eq!(update.fragments.reused, 3 - parsed_fragments);
+        assert_eq!(
+            (update.enrichments.reused, update.enrichments.extracted),
+            (3, 1)
+        );
+        assert!(
+            inc.model().entities().any(|e| e.name().contains(new)),
+            "updated HTTP fact {new} missing"
+        );
+        assert_eq!(
+            json(inc.build()),
+            json(&build(&root, &opts, &|_| {}).unwrap())
+        );
+    }
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 // ---- user-supplied index command (a fake `sh` script, no real indexer) ----
 
 /// A SCIP index (bytes) for `A.java`, written by `tool`.
@@ -537,6 +795,51 @@ fn custom_command_reuse_and_staleness() {
     assert_eq!(runs(&d), 2);
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn incremental_deletion_forces_reindex_without_newer_sources() {
+    let (root, scratch) = markerless("incremental-reindex");
+    std::fs::write(root.join(".gitignore"), "runs.log\n*.scip\n").unwrap();
+    sh_git(&root, &["init", "-q"]);
+    let fake = a_java_index_bytes(&scratch, "scip-java");
+    let cmd = format!("echo x >> runs.log; cp '{}' {{output}}", fake.display());
+    std::fs::copy(&fake, root.join("index.scip")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    for path in ["src/A.java", "third_party/lib/L.java"] {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(path))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let mut inc =
+        crate::IncrementalBuild::new(&root, custom_opts(Reindex::IfStale, 20, &cmd), &|_| {})
+            .unwrap();
+    assert_eq!(runs(&root), 0);
+    std::fs::remove_file(root.join("third_party/lib/L.java")).unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(
+        runs(&root),
+        1,
+        "deletion invalidates SCIP independently of mtimes"
+    );
+    assert_eq!(inc.build().indexes[0].origin, IndexOrigin::Indexed);
+    assert_eq!(update.fragments.extracted, 0);
+    assert_eq!(update.fragments.reused, 1);
+    assert!(
+        update
+            .changes
+            .entities
+            .removed
+            .iter()
+            .any(|k| k.ends_with("L#"))
+    );
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+    assert_eq!(runs(&root), 1);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_dir_all(&scratch).unwrap();
 }
 
 #[test]

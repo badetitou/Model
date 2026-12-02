@@ -89,6 +89,8 @@ rust-analyzer only encodes in symbol names.
 
 `model-factory` is the only crate that pulls every source of facts. Clients
 should depend on it rather than assembling the frontends themselves.
+It also uses the workspace's existing `ignore` dependency for the input
+snapshots of `IncrementalBuild`, with the same ignore rules as source detection.
 
 ### Clients and integrations
 

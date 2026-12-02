@@ -1099,6 +1099,7 @@ name = "model-factory"
 version = "0.9.0"
 dependencies = [
  "anyhow",
+ "ignore",
  "model-analysis",
  "model-core",
  "model-detect",

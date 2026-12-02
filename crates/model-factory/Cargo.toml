@@ -26,6 +26,7 @@ model-scip.workspace = true
 model-treesitter.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+ignore.workspace = true
 
 [dev-dependencies]
 protobuf.workspace = true

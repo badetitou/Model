@@ -148,6 +148,32 @@ struct Found {
     owner_at: Range,
 }
 
+/// Parsed HTTP facts of one source file, independent of model-local IDs.
+pub struct Prepared {
+    path: String,
+    found: Vec<Found>,
+}
+
+/// Parses one TypeScript source for later enrichment.
+pub fn prepare_source(path: &str, src: &str) -> Result<Prepared, String> {
+    Ok(Prepared {
+        path: path.into(),
+        found: scan(path, src)?,
+    })
+}
+
+/// Applies retained facts, resolving their owners in the current builder.
+pub fn enrich_prepared<'a>(
+    b: &mut ModelBuilder,
+    files: impl IntoIterator<Item = &'a Prepared>,
+) -> TypeScriptStats {
+    let mut en = Enricher::new(b);
+    for file in files {
+        en.facts(b, &file.path, &file.found);
+    }
+    en.stats
+}
+
 fn scan(path: &str, src: &str) -> Result<Vec<Found>, String> {
     let lang: tree_sitter::Language = if path.ends_with(".tsx") {
         tree_sitter_typescript::LANGUAGE_TSX.into()
@@ -223,6 +249,10 @@ impl Enricher {
                 return;
             }
         };
+        self.facts(b, path, &found);
+    }
+
+    fn facts(&mut self, b: &mut ModelBuilder, path: &str, found: &[Found]) {
         self.stats.files += 1;
         let candidates = self.owners.get(path).map_or(&[][..], Vec::as_slice);
         let mut lists: BTreeMap<EntityId, (Vec<String>, Vec<String>)> = BTreeMap::new();
@@ -294,8 +324,18 @@ impl Enricher {
 /// Unreadable files are reported in `warnings`.
 pub fn enrich(b: &mut ModelBuilder, root: &Path, warnings: &mut Vec<String>) -> TypeScriptStats {
     let mut en = Enricher::new(b);
-    let files: Vec<String> = en
-        .owners
+    for path in source_files(b) {
+        match std::fs::read_to_string(root.join(&path)) {
+            Ok(src) => en.file(b, &path, &src, warnings),
+            Err(e) => warnings.push(format!("{path}: {e}")),
+        }
+    }
+    en.stats
+}
+
+/// Source files whose HTTP facts [`enrich`] reads, in path order.
+pub fn source_files(b: &ModelBuilder) -> Vec<String> {
+    let files: Vec<String> = owners(b)
         .keys()
         .filter(|p| is_typescript(p))
         .cloned()
@@ -313,13 +353,7 @@ pub fn enrich(b: &mut ModelBuilder, root: &Path, warnings: &mut Vec<String>) -> 
     }
     all.sort();
     all.dedup();
-    for path in all {
-        match std::fs::read_to_string(root.join(&path)) {
-            Ok(src) => en.file(b, &path, &src, warnings),
-            Err(e) => warnings.push(format!("{path}: {e}")),
-        }
-    }
-    en.stats
+    all
 }
 
 /// Like [`enrich`] for sources held in memory, as `(path, text)`; the
