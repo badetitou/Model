@@ -53,6 +53,41 @@
 
 (new_expression constructor: (identifier) @name) @reference.type
 
+; Declared types of fields, interface properties and parameters (constructor
+; parameter properties included). TypeScript parameters are not entities, so the
+; relation goes to the enclosing member; Structure-like hosts roll it up to the
+; owner type. Type arguments count (`BehaviorSubject<User>` uses both).
+([
+  (public_field_definition type: (type_annotation [
+    (type_identifier) @name
+    (generic_type name: (type_identifier) @name)
+    (generic_type type_arguments: (type_arguments (type_identifier) @name))
+    (array_type (type_identifier) @name)
+    (nested_type_identifier name: (type_identifier) @name)
+  ]))
+  (property_signature type: (type_annotation [
+    (type_identifier) @name
+    (generic_type name: (type_identifier) @name)
+    (generic_type type_arguments: (type_arguments (type_identifier) @name))
+    (array_type (type_identifier) @name)
+    (nested_type_identifier name: (type_identifier) @name)
+  ]))
+  (required_parameter type: (type_annotation [
+    (type_identifier) @name
+    (generic_type name: (type_identifier) @name)
+    (generic_type type_arguments: (type_arguments (type_identifier) @name))
+    (array_type (type_identifier) @name)
+    (nested_type_identifier name: (type_identifier) @name)
+  ]))
+  (optional_parameter type: (type_annotation [
+    (type_identifier) @name
+    (generic_type name: (type_identifier) @name)
+    (generic_type type_arguments: (type_arguments (type_identifier) @name))
+    (array_type (type_identifier) @name)
+    (nested_type_identifier name: (type_identifier) @name)
+  ]))
+] @reference.declared_type)
+
 (decorator [
   (identifier) @prop.decorators
   (call_expression function: (identifier) @prop.decorators)
