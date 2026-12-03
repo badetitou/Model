@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-03
+
+- TypeScript tree-sitter frontend: fields, interface properties and
+  (constructor) parameters now carry `declared_type` relations, so hosts can see
+  `HttpClient` or `BehaviorSubject` used by a class. Parameters are not
+  entities in TypeScript: the relation goes to the enclosing member. Type
+  arguments are included.
+
 ## 0.11.1 — 2026-12-03
 
 - `IncrementalBuild`: a `fragment_cache_dir` (or index `output_dir`) inside the

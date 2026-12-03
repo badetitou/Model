@@ -212,7 +212,7 @@ any origin. Without it, no CORS header is sent.
 
 ```toml
 [dependencies]
-model-factory = "0.11.1"
+model-factory = "0.12.0"
 ```
 
 ```rust
@@ -465,7 +465,7 @@ object type, a list root and a by-key lookup (`records`, `parameters`,
 
 | Document | For |
 |---|---|
-| [Usage guide](docs/usage.md) | the APIs of the 0.11.1 release, with a "which document for what" table |
+| [Usage guide](docs/usage.md) | the APIs of the 0.12.0 release, with a "which document for what" table |
 | [Crate dependencies](docs/dependencies.md) | which `model-*` crate depends on which, with optional/dev edges |
 | [Examples](docs/examples.md) | ten end-to-end scenarios on a bundled sample project (scenario j's output omitted) |
 | [On-demand import](docs/on-demand.md) | demand-driven layers, scopes, caching |
