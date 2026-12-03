@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.1 — 2026-12-03
+
+- `IncrementalBuild`: a `fragment_cache_dir` (or index `output_dir`) inside the
+  analysed root is no longer an input. Writing fragments during the build used
+  to fail it with `factory.input_changed` unless the directory was git-ignored.
+
 ## 0.11.0 — 2026-12-03
 
 Gaps found by running the incremental build on a real Rust/TypeScript/Python

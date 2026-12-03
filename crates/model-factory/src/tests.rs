@@ -1052,6 +1052,30 @@ fn incremental_fragment_cache_survives_a_restart_and_ignores_corruption() {
     }
 }
 
+#[test]
+fn a_fragment_cache_inside_the_root_is_not_an_input() {
+    let root = tree(
+        "inc-cache-inside",
+        &[
+            ("A.java", "class A { void run() { new B().go(); } }"),
+            ("B.java", "class B { void go() {} }"),
+        ],
+    );
+    // Neither git-ignored nor created yet: the build fills it as it runs.
+    let cache = root.join(".model-cache");
+    let opts = BuildOptions {
+        fragment_cache_dir: Some(cache.clone()),
+        ..plain()
+    };
+    let mut inc = crate::IncrementalBuild::new(&root, opts, &|_| {}).unwrap();
+    assert!(cache.is_dir(), "the cache was never written");
+    assert!(inc.update(&|_| {}).unwrap().files.is_empty());
+    let cached = walk(&cache).pop().unwrap();
+    let rel = cached.strip_prefix(&root).unwrap().to_path_buf();
+    assert!(inc.update_paths(&[rel], &|_| {}).unwrap().files.is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).unwrap().flatten() {

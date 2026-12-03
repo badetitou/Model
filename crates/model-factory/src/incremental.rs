@@ -213,7 +213,7 @@ impl IncrementalBuild {
         progress: &dyn Fn(Progress),
     ) -> crate::Result<Update> {
         let started = Instant::now();
-        let current = scan_paths(&self.root, &self.scan, paths)?;
+        let current = scan_paths(&self.root, &self.opts, &self.scan, paths)?;
         self.apply(current, started, progress)
     }
 
@@ -638,7 +638,13 @@ fn hash_with(root: &Path, paths: Vec<String>, prev: Option<&Scan>) -> anyhow::Re
 const SKIPPED: [&str; 3] = [".git", "node_modules", ".idea"];
 
 /// The changed `paths` applied to `prev` without walking the tree.
-fn scan_paths<P: AsRef<Path>>(root: &Path, prev: &Scan, paths: &[P]) -> crate::Result<Scan> {
+fn scan_paths<P: AsRef<Path>>(
+    root: &Path,
+    opts: &BuildOptions,
+    prev: &Scan,
+    paths: &[P],
+) -> crate::Result<Scan> {
+    let own = own_dirs(root, opts);
     let mut rels: BTreeSet<String> = BTreeSet::new();
     let mut dirs: Vec<String> = Vec::new();
     for p in paths {
@@ -661,6 +667,12 @@ fn scan_paths<P: AsRef<Path>>(root: &Path, prev: &Scan, paths: &[P]) -> crate::R
         if parts.is_empty() || parts.iter().any(|n| SKIPPED.contains(&n.as_str())) {
             continue;
         }
+        if own
+            .iter()
+            .any(|d| root.join(parts.join("/")).starts_with(d))
+        {
+            continue;
+        }
         let rel = parts.join("/");
         if root.join(&rel).is_dir() {
             dirs.push(rel);
@@ -673,10 +685,15 @@ fn scan_paths<P: AsRef<Path>>(root: &Path, prev: &Scan, paths: &[P]) -> crate::R
         let prefix = format!("{d}/");
         rels.extend(prev.ids.keys().filter(|k| k.starts_with(&prefix)).cloned());
         let mut walker = ignore::WalkBuilder::new(root.join(d));
-        walker.hidden(false).require_git(false).filter_entry(|e| {
-            !e.file_type().is_some_and(|t| t.is_dir())
-                || !SKIPPED.iter().any(|n| e.file_name() == *n)
-        });
+        let own = own.clone();
+        walker
+            .hidden(false)
+            .require_git(false)
+            .filter_entry(move |e| {
+                !e.file_type().is_some_and(|t| t.is_dir())
+                    || (!SKIPPED.iter().any(|n| e.file_name() == *n)
+                        && !own.iter().any(|d| e.path() == d))
+            });
         for e in walker.build().flatten() {
             if e.path().is_file()
                 && let Ok(r) = e.path().strip_prefix(root)
@@ -702,14 +719,47 @@ fn scan_paths<P: AsRef<Path>>(root: &Path, prev: &Scan, paths: &[P]) -> crate::R
     Ok(next)
 }
 
+/// Directories this crate writes into while it builds (the fragment cache,
+/// the index output) that sit under `root`, as absolute paths. They are not
+/// inputs: writing a fragment must not read as "the repository changed", and
+/// the user should not have to git-ignore them. Resolved through the nearest
+/// existing ancestor, since the directory is created lazily.
+fn own_dirs(root: &Path, opts: &BuildOptions) -> Vec<PathBuf> {
+    let candidates = [
+        opts.fragment_cache_dir.as_ref(),
+        opts.index.output_dir.as_ref(),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| {
+            let abs = std::path::absolute(dir).ok()?;
+            let mut tail = Vec::new();
+            let mut base = abs.as_path();
+            let resolved = loop {
+                if let Ok(c) = base.canonicalize() {
+                    break c;
+                }
+                tail.push(base.file_name()?.to_owned());
+                base = base.parent()?;
+            };
+            let full = tail.iter().rev().fold(resolved, |p, n| p.join(n));
+            (full.starts_with(root) && full != root).then_some(full)
+        })
+        .collect()
+}
+
 fn scan(root: &Path, opts: &BuildOptions, prev: Option<&Scan>) -> anyhow::Result<Scan> {
+    let own = own_dirs(root, opts);
     let mut walker = ignore::WalkBuilder::new(root);
-    walker.hidden(false).require_git(false).filter_entry(|e| {
-        !e.file_type().is_some_and(|t| t.is_dir())
-            || ![".git", "node_modules", ".idea"]
-                .iter()
-                .any(|n| e.file_name() == *n)
-    });
+    walker
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(move |e| {
+            !e.file_type().is_some_and(|t| t.is_dir())
+                || (!SKIPPED.iter().any(|n| e.file_name() == *n)
+                    && !own.iter().any(|d| e.path() == d))
+        });
     let mut paths = crate::detect::par_walk(&walker, true, |e| {
         (e.file_type().is_some_and(|t| t.is_file())
             || (e.file_type().is_some_and(|t| t.is_symlink()) && e.path().is_file()))
