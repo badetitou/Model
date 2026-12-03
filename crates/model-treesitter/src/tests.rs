@@ -293,6 +293,27 @@ fn typescript_entities_under_their_file() {
 }
 
 #[test]
+fn typescript_declared_types_of_fields_and_parameters() {
+    let src = "export class Svc {\n  state$: BehaviorSubject<User>;\n  constructor(private http: HttpClient, other?: Other) {}\n}\nexport class Other {}\nexport class User {}\n";
+    let (m, _) = model(&[("a.ts", src)]);
+    let targets = |from: &str| -> Vec<String> {
+        edges(&m, R::DeclaredType)
+            .into_iter()
+            .filter(|e| e.0 == from)
+            .map(|e| e.1.rsplit(['/', ' ']).next().unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(
+        targets("state$"),
+        ["BehaviorSubject#", "User#"].map(String::from)
+    );
+    assert_eq!(
+        targets("constructor"),
+        ["HttpClient#", "Other#"].map(String::from)
+    );
+}
+
+#[test]
 fn typescript_relations() {
     let (m, st) = model(&[("src/app/user.service.ts", TS_SERVICE)]);
     let ts = |k: &str| format!("model typescript . . {k}");
