@@ -17,6 +17,7 @@ CRATES=(
   model-index
   model-factory
   model-cli
+  model-mcp
   model-ffi
   model-session
   model-graphql

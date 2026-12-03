@@ -165,6 +165,8 @@ Structure (`../Structure`), its first client.
   Never read columns with
   `FFIExternalArray fromPointer:type:size:` (crashed the image): copy with
   `LibC memCopy:to:size:`.
+- `crates/model-mcp` — bin `model-mcp`: MCP server keeping a `Model` in memory
+  for coding agents (analysis, cli, core, factory); released with the others.
 - `scripts/openjdk-index.sh` — SCIP index of an OpenJDK checkout without
   building it (configure, `make gensrc`, parallel javac + scip-java plugin,
   aggregate); the `--index-command` for `~/jdk` (docs/usage.md).
@@ -186,7 +188,7 @@ Structure (`../Structure`), its first client.
 
 ## Releasing
 
-The twenty crates listed in `scripts/crates.sh` are publishable on crates.io;
+The twenty-one crates listed in `scripts/crates.sh` are publishable on crates.io;
 `model-wasm` has `publish = false`. Keep the workspace version, the internal path
 dependency versions in `[workspace.dependencies]`, `CHANGELOG.md` and the
 version references in `README.md` and `docs/` in sync. The facade is
@@ -200,5 +202,5 @@ checks that the tag matches `Cargo.toml`, publishes every crate with
 a GitHub Release whose notes come from `scripts/release-notes.sh`.
 
 The repository needs a `CARGO_REGISTRY_TOKEN` secret with publish rights on all
-twenty crates. Local equivalent: `./scripts/publish.sh`. Re-running a tag fails:
+twenty-one crates. Local equivalent: `./scripts/publish.sh`. Re-running a tag fails:
 crates.io versions are immutable.

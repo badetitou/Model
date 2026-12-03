@@ -34,6 +34,8 @@ needs `..Default::default()`).
   each with `code()`; `Error::is_retryable()`.
 - `Cycles::self_loops`; GraphQL `runAnalysis("cycles")` returns `selfLoops`,
   `model analysis … cycles` returns `self_loops`.
+- `model-mcp` (MCP server for coding agents) is now published to crates.io,
+  after `model-cli` in `scripts/crates.sh`.
 - `examples/incremental_bench.rs` and the numbers in `docs/usage.md` ("What a
   changed file costs").
 

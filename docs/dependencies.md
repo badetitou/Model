@@ -132,8 +132,8 @@ frontends.
 - `model-traits` is the bridge between the core's opaque `TraitMask` and the
   FM3-derived trait data; Moose and the frontends meet there.
 - The graph is acyclic. [`scripts/crates.sh`](../scripts/crates.sh) lists the
-  twenty released crates in topological order; `model-mcp` and `model-wasm`
-  are workspace members outside that list today.
+  twenty-one released crates in topological order; `model-wasm` is a workspace
+  member outside that list (`publish = false`).
 - When adding an edge, update this page, keep the publish order valid, and run
   `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace`.
