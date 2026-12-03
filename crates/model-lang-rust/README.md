@@ -3,8 +3,10 @@
 Rust frontend for [Model](../../README.md), built from the SCIP index produced
 by `rust-analyzer scip . --output index.scip`.
 
-Rust has no tree-sitter grammar in Model yet. `build` therefore links the index
-with `model_link::Unmapped::Create`: every definition becomes an entity keyed by
+Rust also has a tree-sitter frontend (`model-treesitter`, `queries/rust.scm`),
+which is what a build without SCIP gets. When a rust-analyzer index is loaded,
+this crate owns Rust instead: tree-sitter leaves `.rs` files alone and `build`
+links the index with `model_link::Unmapped::Create`: every definition becomes an entity keyed by
 its full SCIP symbol, references become `Calls`/`References`/`Imports` with
 their occurrence sites, and one `File` entity is created per document.
 

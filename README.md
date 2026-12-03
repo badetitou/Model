@@ -212,7 +212,7 @@ any origin. Without it, no CORS header is sent.
 
 ```toml
 [dependencies]
-model-factory = "0.10.1"
+model-factory = "0.11.0"
 ```
 
 ```rust
@@ -381,7 +381,7 @@ grammars it needs — WASM builds included.
 | TypeScript / TSX | tree-sitter-typescript | `typescript.scm` | scip-typescript | ✅ |
 | Python | tree-sitter-python | its `tags.scm` | scip-python | ✅ baseline |
 | Pharo (Tonel) | — (direct reader) | — | — | ✅ frontend |
-| Rust | — (SCIP frontend) | — | rust-analyzer | ✅ frontend |
+| Rust | tree-sitter-rust | `rust.scm` | rust-analyzer | ✅ tree-sitter alone; SCIP frontend when indexed |
 | Go, C/C++, C#, Ruby, PHP | official grammars | `tags.scm` | scip-go, scip-clang, scip-dotnet, scip-ruby, scip-php | ⏳ a row each |
 
 Adding a language means a grammar crate, a query file — often its own
@@ -465,7 +465,7 @@ object type, a list root and a by-key lookup (`records`, `parameters`,
 
 | Document | For |
 |---|---|
-| [Usage guide](docs/usage.md) | the APIs of the 0.10.1 release, with a "which document for what" table |
+| [Usage guide](docs/usage.md) | the APIs of the 0.11.0 release, with a "which document for what" table |
 | [Crate dependencies](docs/dependencies.md) | which `model-*` crate depends on which, with optional/dev edges |
 | [Examples](docs/examples.md) | ten end-to-end scenarios on a bundled sample project (scenario j's output omitted) |
 | [On-demand import](docs/on-demand.md) | demand-driven layers, scopes, caching |

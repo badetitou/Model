@@ -3302,6 +3302,22 @@ type Query {
 	"""
 	tsModules(first: Int, after: String): TsModuleConnection!
 	"""
+	The `RustImpl` with this key.
+	"""
+	rustImplByKey(key: String!): RustImpl
+	"""
+	All entities of the kind `rust.impl`.
+	"""
+	rustImpls(first: Int, after: String): RustImplConnection!
+	"""
+	The `RustEnumVariant` with this key.
+	"""
+	rustEnumVariantByKey(key: String!): RustEnumVariant
+	"""
+	All entities of the kind `rust.enum_variant`.
+	"""
+	rustEnumVariants(first: Int, after: String): RustEnumVariantConnection!
+	"""
 	The `PythonModule` with this key.
 	"""
 	pythonModuleByKey(key: String!): PythonModule
@@ -3357,22 +3373,6 @@ type Query {
 	All entities of the kind `http.call`.
 	"""
 	httpCalls(first: Int, after: String): HttpCallConnection!
-	"""
-	The `RustImpl` with this key.
-	"""
-	rustImplByKey(key: String!): RustImpl
-	"""
-	All entities of the kind `rust.impl`.
-	"""
-	rustImpls(first: Int, after: String): RustImplConnection!
-	"""
-	The `RustEnumVariant` with this key.
-	"""
-	rustEnumVariantByKey(key: String!): RustEnumVariant
-	"""
-	All entities of the kind `rust.enum_variant`.
-	"""
-	rustEnumVariants(first: Int, after: String): RustEnumVariantConnection!
 }
 
 """

@@ -1,6 +1,6 @@
 # Usage guide
 
-The reference for the APIs and the servers of the 0.10.1 release: what each
+The reference for the APIs and the servers of the 0.11.0 release: what each
 layer gives you, how to call it, and its limits. For worked scenarios with
 output you can reproduce, see [examples.md](examples.md).
 
@@ -379,6 +379,63 @@ one there is simply no cache. If the blob ids cannot be computed,
 `extract_fragments` returns a warning and parses everything. Lower level:
 `Extractor`, `load_fragments`, `FragmentSet::{insert, remove, compose}`.
 
+### Index output directory
+
+SCIP indexers used to write `index.scip` (`index.scip-typescript.scip`...) into
+the analysed checkout. `IndexOptions::output_dir` (`--index-dir <dir>`) moves
+the files out: one file per checkout, project root and tool under `<dir>`.
+`model_factory::build` defaults it to `<git-common-dir>/<cache>/indexes`
+(`BuildOptions::cache`, `Some("model")` by default; `IncrementalBuild` resolves
+the same default before it turns the document cache off), so with the defaults
+the analysed tree is not modified. Without a cache or outside git there is no
+default and the legacy in-tree location applies, unless you set the directory.
+An index left in the tree by the user is still read (never rewritten) when it
+is ours and fresh, or whatever its age when reindexing is off. Custom
+commands receive the absolute path in `{output}` and `MODEL_INDEX_OUTPUT`.
+
+### Errors
+
+`model_factory::build`, `IncrementalBuild::{new, update, update_paths}` return
+`model_factory::Error`, `model_scip::{load, from_bytes, tool}` return
+`ScipError` and the git/cache helpers of `model-index` return `IndexError`. Match
+on the variant or on `code()`, never on the message; the codes are stable:
+
+| Code | Meaning |
+|---|---|
+| `factory.not_a_directory` | the root is not a directory |
+| `factory.index_stale` | inputs changed but the SCIP index was not refreshed (reindexing off) |
+| `factory.index_unavailable` | a SCIP index that must be refreshed could not be produced |
+| `factory.input_changed` | an input changed during the build: retry (`is_retryable()`) |
+| `factory.invalid_path` | a path given to `update_paths` is outside the root |
+| `factory.io`, `factory.internal` | filesystem failure; anything else (message for humans) |
+| `scip.io`, `scip.decode` | cannot open / cannot decode an index |
+| `index.git`, `index.io`, `index.cache` | git command, I/O or cache failure |
+
+All implement `std::error::Error`, so `?` into `anyhow` keeps working.
+
+### What a changed file costs
+
+`cargo run --release -p model-factory --example incremental_bench -- <scratch-copy> --edit <file> [--scip]`
+edits a file of a **scratch copy** and reports medians. On this repository's own
+crates (138 Rust files, 5,900 entities; Apple M4 Max, release build,
+rust-analyzer 1.100.0, 2 runs for SCIP, 7 for the rest):
+
+| Step | tree-sitter only | with SCIP (rust-analyzer) |
+|---|---|---|
+| initial build | 0.53 s | 19.7 s |
+| `update()`, nothing changed | 8 ms | 10 ms |
+| `update_paths(&[])`, nothing changed | 0.03 ms | 0.04 ms |
+| one changed file, `update_paths` | 0.13 s | 8.5 s |
+| one changed file, `update()` | 0.13 s | 8.8 s |
+
+With SCIP the indexer re-runs on any changed source (`refresh_indexes`), which
+is 98% of an update: it dominates as soon as an indexer is on. For an
+interactive host: update tree-sitter-only between SCIP refreshes (build with
+`scip: false`, or `Reindex::Never` and refresh the index yourself on a
+timer), debounce edits, and let the indexer run in the background on a
+checkout copy. A changed `index.scip` (yours, out of band) is picked up
+without running anything.
+
 ### Retained builds across checkouts (no state files)
 
 For a long-lived client, use `model_factory::IncrementalBuild` instead of
@@ -394,7 +451,7 @@ let mut live = IncrementalBuild::new(
     &|_| {},
 )?;
 // The caller checks out another commit, or edits the working tree.
-let update = live.update(&|_| {})?;
+let update = live.update(&|_| {})?; // or live.update_paths(&["src/a.rs"], &|_| {})?
 println!("parsed {}, reused {}", update.fragments.extracted, update.fragments.reused);
 println!("added: {:?}", update.changes.entities.added);
 println!("removed: {:?}", update.changes.entities.removed);
@@ -410,8 +467,18 @@ let model = live.model();
   files), parse only changed/new source files, and remove deleted/ignored files.
   Generated Java sources and ignored SCIP outputs are watched too.
 - An unchanged checkout returns `rebuilt = false`, empty deltas and zero
-  parsing counts, without recomposing the model. Input detection still scans
-  paths; untracked/ignored inputs, including SCIP outputs, are hashed.
+  parsing counts, without recomposing the model. `update()` still walks the
+  tree but re-hashes only files whose size or modification time moved (a file
+  modified within the last two seconds of being hashed is always re-hashed, to
+  survive coarse timestamps). A caller that knows what changed (from
+  `git status`, a file watcher...) calls `update_paths(&[...])`: no walk, no
+  hashing of anything else. The list must be complete; paths are relative to
+  the root or absolute under it, a missing file is a removal and a directory
+  means everything under it (`factory.invalid_path` outside the root).
+- `BuildOptions::fragment_cache_dir` is honoured: parsed fragments persist
+  there (any directory, git or not), so a new process starts from them. A
+  corrupt entry is just parsed again. Enricher preparations (Java, Python,
+  TypeScript) are not persisted; the SCIP document cache stays off.
 - A changed build globally recomposes the compact model, reapplies enrichment
   facts and relinks references, including callers in unchanged files. This is
   **file-granular incremental parsing**, not in-place graph patching or

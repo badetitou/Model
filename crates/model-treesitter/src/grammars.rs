@@ -89,6 +89,17 @@ static PYTHON: Grammar = Grammar {
     file_kind: Some("python.module"),
 };
 
+#[cfg(feature = "rust")]
+static RUST: Grammar = Grammar {
+    language: "rust",
+    extensions: &["rs"],
+    ts_language: || tree_sitter_rust::LANGUAGE.into(),
+    query: include_str!("../queries/rust.scm"),
+    namespaces: Namespaces::Path,
+    constructor: None,
+    file_kind: None,
+};
+
 static ALL: &[&Grammar] = &[
     #[cfg(feature = "java")]
     &JAVA,
@@ -98,6 +109,8 @@ static ALL: &[&Grammar] = &[
     &TSX,
     #[cfg(feature = "python")]
     &PYTHON,
+    #[cfg(feature = "rust")]
+    &RUST,
 ];
 
 /// Every compiled-in grammar.

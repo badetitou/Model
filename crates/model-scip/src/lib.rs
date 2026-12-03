@@ -10,6 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
+
+mod error;
+pub use error::ScipError;
 use protobuf::{CodedInputStream, Message};
 use rayon::prelude::*;
 use scip::types;
@@ -161,35 +164,41 @@ pub fn is_local(symbol: &str) -> bool {
     symbol.starts_with("local ")
 }
 
-pub fn load(path: &Path) -> anyhow::Result<ScipIndex> {
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+pub fn load(path: &Path) -> Result<ScipIndex, ScipError> {
+    let file = std::fs::File::open(path).map_err(|e| ScipError::io(path, e))?;
     let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
     let mut input = CodedInputStream::new(&mut reader);
     // Documents are decoded in batches, so only a bounded amount of raw
     // protobuf sits in memory next to the result.
-    decode(&mut input, BATCH_BYTES).with_context(|| format!("decoding {}", path.display()))
+    decode(&mut input, BATCH_BYTES).map_err(|e| ScipError::decode(Some(path), &e))
 }
 
-pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<ScipIndex> {
+pub fn from_bytes(bytes: &[u8]) -> Result<ScipIndex, ScipError> {
     decode(&mut CodedInputStream::from_bytes(bytes), BATCH_BYTES)
+        .map_err(|e| ScipError::decode(None, &e))
 }
 
 /// Name of the tool that wrote the index at `path` (its metadata, usually
 /// the first field, so this reads little); `None` when it does not say.
-pub fn tool(path: &Path) -> anyhow::Result<Option<String>> {
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+pub fn tool(path: &Path) -> Result<Option<String>, ScipError> {
+    let file = std::fs::File::open(path).map_err(|e| ScipError::io(path, e))?;
     let mut reader = std::io::BufReader::new(file);
     let mut input = CodedInputStream::new(&mut reader);
+    let bad = |e: anyhow::Error| ScipError::decode(Some(path), &e);
     while let Some(tag) = input
         .read_raw_tag_or_eof()
-        .context("invalid SCIP protobuf")?
+        .context("invalid SCIP protobuf")
+        .map_err(bad)?
     {
         if tag == (1 << 3 | 2) {
-            let meta: types::Metadata = input.read_message().context("invalid SCIP protobuf")?;
+            let meta: types::Metadata = input
+                .read_message()
+                .context("invalid SCIP protobuf")
+                .map_err(bad)?;
             let name = meta.tool_info.name.clone();
             return Ok((!name.is_empty()).then_some(name));
         }
-        skip(&mut input, tag)?;
+        skip(&mut input, tag).map_err(bad)?;
     }
     Ok(None)
 }

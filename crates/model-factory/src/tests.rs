@@ -918,3 +918,260 @@ fn custom_command_leaves_other_languages_and_cache_tags_apart() {
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+fn plain() -> BuildOptions {
+    BuildOptions {
+        scip: false,
+        ..offline()
+    }
+}
+
+#[test]
+fn update_paths_matches_a_full_update() {
+    let files = [
+        ("A.java", "class A { void run() { new B().go(); } }"),
+        ("B.java", "class B { void go() {} }"),
+        ("Gone.java", "class Gone {}"),
+        ("sub/D.java", "class D {}"),
+    ];
+    let (full_root, paths_root) = (tree("paths-full", &files), tree("paths-given", &files));
+    let mut full = crate::IncrementalBuild::new(&full_root, plain(), &|_| {}).unwrap();
+    let mut given = crate::IncrementalBuild::new(&paths_root, plain(), &|_| {}).unwrap();
+    for root in [&full_root, &paths_root] {
+        std::fs::write(root.join("B.java"), "class B { void go2() {} }").unwrap();
+        std::fs::write(root.join("C.java"), "class C {}").unwrap();
+        std::fs::remove_file(root.join("Gone.java")).unwrap();
+        std::fs::write(root.join("sub/E.java"), "class E {}").unwrap();
+    }
+    let a = full.update(&|_| {}).unwrap();
+    // Relative, absolute, a removal and a whole directory.
+    let b = given
+        .update_paths(
+            &[
+                PathBuf::from("B.java"),
+                paths_root.canonicalize().unwrap().join("C.java"),
+                PathBuf::from("Gone.java"),
+                PathBuf::from("sub"),
+                PathBuf::from("node_modules/ignored.java"),
+            ],
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(a.files, b.files);
+    assert_eq!(a.changes, b.changes);
+    assert_eq!(json(full.build()), json(given.build()));
+    assert!(
+        !given.update_paths::<&str>(&[], &|_| {}).unwrap().rebuilt,
+        "nothing reported, nothing to do"
+    );
+    let error = given
+        .update_paths(&["../outside.java"], &|_| {})
+        .unwrap_err();
+    assert_eq!(error.code(), "factory.invalid_path");
+    for r in [full_root, paths_root] {
+        std::fs::remove_dir_all(r).unwrap();
+    }
+}
+
+#[test]
+fn unsettled_files_are_rehashed_even_when_size_and_mtime_match() {
+    let root = tree("racy", &[("A.java", "class A {}")]);
+    let mut inc = crate::IncrementalBuild::new(&root, plain(), &|_| {}).unwrap();
+    // Same size, written within the timestamp granularity of the last scan.
+    let mtime = std::fs::metadata(root.join("A.java"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::write(root.join("A.java"), "class Z {}").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("A.java"))
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert_eq!(update.files.modified, ["A.java"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn settled_files_skip_hashing_on_a_no_change_update() {
+    let root = tree("settled", &[("A.java", "class A {}")]);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let touch = |text: &str| {
+        std::fs::write(root.join("A.java"), text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("A.java"))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    };
+    touch("class A {}");
+    let mut inc = crate::IncrementalBuild::new(&root, plain(), &|_| {}).unwrap();
+    // Same size and mtime on a settled file: the pre-check trusts the old id
+    // (this is the documented trade-off that makes the no-change path cheap).
+    touch("class B {}");
+    assert!(inc.update(&|_| {}).unwrap().files.is_empty());
+    // A different size is always noticed.
+    touch("class Bigger {}");
+    assert_eq!(inc.update(&|_| {}).unwrap().files.modified, ["A.java"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn incremental_fragment_cache_survives_a_restart_and_ignores_corruption() {
+    let root = tree(
+        "inc-cache",
+        &[
+            ("A.java", "class A { void run() { new B().go(); } }"),
+            ("B.java", "class B { void go() {} }"),
+        ],
+    );
+    let cache = tree("inc-cache-dir", &[]);
+    let opts = BuildOptions {
+        fragment_cache_dir: Some(cache.clone()),
+        ..plain()
+    };
+    let first = crate::IncrementalBuild::new(&root, opts.clone(), &|_| {}).unwrap();
+    assert_eq!(first.build().fragments.extracted, 2);
+    let second = crate::IncrementalBuild::new(&root, opts.clone(), &|_| {}).unwrap();
+    let stats = second.build().fragments;
+    assert_eq!((stats.reused, stats.extracted), (2, 0));
+    assert_eq!(json(first.build()), json(second.build()));
+
+    // Corrupt every entry: they are parsed again, never an error.
+    for e in walk(&cache) {
+        std::fs::write(e, b"not json").unwrap();
+    }
+    let third = crate::IncrementalBuild::new(&root, opts, &|_| {}).unwrap();
+    assert_eq!(third.build().fragments.extracted, 2);
+    assert_eq!(json(first.build()), json(third.build()));
+    for d in [root, cache] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn listing(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = walk(dir)
+        .into_iter()
+        .map(|p| p.strip_prefix(dir).unwrap().display().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn indexes_go_to_the_output_directory_and_leave_the_tree_untouched() {
+    let (d, scratch) = markerless("index-dir");
+    let fake = a_java_index_bytes(&scratch, "scip-java");
+    let out = scratch.join("indexes");
+    let cmd = format!("cp '{}' {{output}}", fake.display());
+    let mut opts = custom_opts(Reindex::IfMissing, 20, &cmd);
+    opts.index.output_dir = Some(out.clone());
+    let before = listing(&d);
+    let b = build(&d, &opts, &|_| {}).unwrap();
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    assert_eq!(b.indexes[0].origin, IndexOrigin::Indexed);
+    assert_eq!(b.indexes[0].link.mapped, 3);
+    assert_eq!(listing(&d), before, "the analysed tree was modified");
+    let written = listing(&out);
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].ends_with("/scip-java-root.scip"), "{written:?}");
+
+    // Second build reuses the index from there (the command is not run again).
+    let b = build(&d, &opts, &|_| {}).unwrap();
+    assert_eq!(b.indexes[0].origin, IndexOrigin::Reused);
+
+    // The same project analysed from another checkout gets its own file.
+    let other = tree("index-dir-other", &[("src/A.java", A_JAVA)]);
+    build(&other, &opts, &|_| {}).unwrap();
+    assert_eq!(listing(&out).len(), 2);
+    for p in [d, other, scratch] {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+#[test]
+fn a_fresh_index_left_in_the_tree_is_read_not_rewritten() {
+    let (d, scratch) = markerless("index-dir-intree");
+    let fake = a_java_index_bytes(&scratch, "scip-java");
+    std::fs::copy(&fake, d.join("index.scip")).unwrap();
+    let mut opts = custom_opts(Reindex::IfStale, 20, "exit 1");
+    opts.index.output_dir = Some(scratch.join("indexes"));
+    let before = listing(&d);
+    let b = build(&d, &opts, &|_| {}).unwrap();
+    assert_eq!(b.indexes[0].origin, IndexOrigin::Reused);
+    assert_eq!(listing(&d), before);
+    assert!(!scratch.join("indexes").exists());
+    for p in [d, scratch] {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+#[test]
+fn incremental_builds_keep_indexes_out_of_the_tree() {
+    let (d, scratch) = markerless("index-dir-inc");
+    let fake = a_java_index_bytes(&scratch, "scip-java");
+    let cmd = format!(
+        "cp '{}' {{output}}; echo x >> '{}/runs.log'",
+        fake.display(),
+        scratch.display()
+    );
+    let mut opts = custom_opts(Reindex::IfStale, 20, &cmd);
+    opts.index.output_dir = Some(scratch.join("indexes"));
+    let before = listing(&d);
+    let mut inc = crate::IncrementalBuild::new(&d, opts, &|_| {}).unwrap();
+    assert_eq!(inc.build().indexes[0].origin, IndexOrigin::Indexed);
+    assert!(!inc.update(&|_| {}).unwrap().rebuilt);
+    std::fs::write(d.join("src/A.java"), format!("{A_JAVA}\n")).unwrap();
+    let update = inc.update(&|_| {}).unwrap();
+    assert!(update.rebuilt);
+    assert_eq!(runs(&scratch), 2, "a changed source refreshes the index");
+    assert_eq!(listing(&d), {
+        let mut v = before;
+        v.sort();
+        v
+    });
+    for p in [d, scratch] {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+#[test]
+fn rust_is_modelled_by_tree_sitter_without_an_index() {
+    let d = tree(
+        "rust-ts",
+        &[
+            ("Cargo.toml", "[package]\nname = \"x\"\n"),
+            (
+                "src/lib.rs",
+                "pub trait T { fn t(&self); }\npub struct S;\nimpl T for S { fn t(&self) { go() } }\nfn go() {}\n",
+            ),
+        ],
+    );
+    let b = build(&d, &plain(), &|_| {}).unwrap();
+    assert!(b.indexes.is_empty());
+    let key = |k: &str| format!("model rust . . src/`lib.rs`/{k}");
+    assert_eq!(
+        b.model.by_key(&key("S#")).map(|e| e.kind()),
+        Some(K::Struct)
+    );
+    let t = b.model.by_key(&key("S:t().")).unwrap();
+    assert!(t.outgoing().any(|r| r.kind() == &R::Calls));
+    assert!(t.outgoing().any(|r| r.kind() == &R::Overrides));
+    std::fs::remove_dir_all(&d).unwrap();
+}

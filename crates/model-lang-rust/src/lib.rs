@@ -1,7 +1,9 @@
 //! Rust frontend for Model, built from the SCIP index of `rust-analyzer`.
 //!
-//! Rust has no tree-sitter grammar in Model yet, so [`build`] creates the
-//! entities from the index alone (`Unmapped::Create`): modules, structs,
+//! Without an index, Rust is read by the tree-sitter frontend of
+//! `model-treesitter`. With one, `model-factory` leaves Rust files to this
+//! crate, and [`build`] creates the entities from the index alone
+//! (`Unmapped::Create`): modules, structs,
 //! enums, traits, functions, methods, fields and constants are keyed by their
 //! SCIP symbol. [`enrich`] then adds the facts the indexer does not put in
 //! SCIP relationships:

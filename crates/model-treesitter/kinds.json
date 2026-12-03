@@ -13,5 +13,7 @@
   {"name": "ts.abstract_class", "archetype": "class", "fm3": "Famix-TypeScript-Entities.Class", "graphql_type": "TsAbstractClass", "graphql_root": "tsAbstractClasses", "traits": ["Named", "WithMembers", "WithInheritances", "Modifiers", "Annotations"]},
   {"name": "ts.arrow_function", "archetype": "function", "fm3": "Famix-TypeScript-Entities.ArrowFunction", "graphql_type": "TsArrowFunction", "graphql_root": "tsArrowFunctions", "traits": ["Named", "Invocation", "Access", "Typed", "Modifiers"]},
   {"name": "ts.module", "archetype": "file", "fm3": "Famix-TypeScript-Entities.Module", "graphql_type": "TsModule", "graphql_root": "tsModules", "traits": ["Named", "WithMembers"]},
+  {"name": "rust.impl", "archetype": "class", "desc": "impl", "graphql_type": "RustImpl", "graphql_root": "rustImpls", "traits": ["Named", "WithMembers"]},
+  {"name": "rust.enum_variant", "archetype": "constant", "graphql_type": "RustEnumVariant", "graphql_root": "rustEnumVariants", "traits": ["Named"]},
   {"name": "python.module", "archetype": "file", "graphql_type": "PythonModule", "graphql_root": "pythonModules", "traits": ["Named", "WithMembers"]}
 ]

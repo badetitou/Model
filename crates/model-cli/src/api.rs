@@ -390,7 +390,17 @@ pub fn analysis(
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            Ok(json!({ "components": components, "cyclic_entities": cycles.cyclic_entities }))
+            let self_loops = cycles
+                .self_loops
+                .iter()
+                .filter_map(|&id| model.entity(id))
+                .map(|e| e.key().to_string())
+                .collect::<Vec<_>>();
+            Ok(json!({
+                "components": components,
+                "cyclic_entities": cycles.cyclic_entities,
+                "self_loops": self_loops,
+            }))
         }
         "unused" => {
             let opts = if kinds.is_empty() {

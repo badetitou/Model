@@ -23,13 +23,21 @@ impl Default for CycleOptions {
 /// Strongly connected components that are actually cyclic.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cycles {
-    /// Components sorted by their smallest entity id; entities inside a
-    /// component sorted by id.
+    /// Components of two or more entities, sorted by their smallest entity
+    /// id; entities inside a component sorted by id. Self-recursive entities
+    /// are not here: see [`Self::self_loops`].
     pub components: Vec<Vec<EntityId>>,
+    /// Entities in `components`.
     pub cyclic_entities: usize,
+    /// Entities with an edge to themselves (direct recursion) that belong to
+    /// no larger component, sorted by id. A self-loop inside a component of
+    /// 2+ entities is not listed separately.
+    pub self_loops: Vec<EntityId>,
 }
 
 impl Cycles {
+    /// A dependency cycle between at least two entities exists. Direct
+    /// recursion alone does not count; see [`Self::self_loops`].
     pub fn is_cyclic(&self) -> bool {
         !self.components.is_empty()
     }
@@ -87,6 +95,7 @@ impl Analysis for Cycle {
         let mut frames: Vec<(usize, usize)> = Vec::new();
         let mut next = 0usize;
         let mut components: Vec<Vec<EntityId>> = Vec::new();
+        let mut self_loops: Vec<EntityId> = Vec::new();
 
         for root in 0..n {
             if index[root] != usize::MAX {
@@ -130,8 +139,11 @@ impl Analysis for Cycle {
                             break;
                         }
                     }
-                    let cyclic = comp.len() > 1 || adj[v].contains(&v);
-                    if cyclic {
+                    if comp.len() == 1 {
+                        if adj[v].binary_search(&v).is_ok() {
+                            self_loops.push(EntityId::from_index(v as u32));
+                        }
+                    } else {
                         let mut ids: Vec<EntityId> = comp
                             .into_iter()
                             .map(|i| EntityId::from_index(i as u32))
@@ -148,10 +160,12 @@ impl Analysis for Cycle {
         }
 
         components.sort_unstable();
+        self_loops.sort_unstable();
         let cyclic_entities = components.iter().map(Vec::len).sum();
         Ok(Cycles {
             components,
             cyclic_entities,
+            self_loops,
         })
     }
 }
@@ -191,8 +205,9 @@ mod tests {
         let m = b.build();
 
         let out = Cycle::default().run(&m).unwrap();
-        assert_eq!(out.components, vec![vec![id(0), id(1)], vec![id(2)]]);
-        assert_eq!(out.cyclic_entities, 3);
+        assert_eq!(out.components, vec![vec![id(0), id(1)]]);
+        assert_eq!(out.self_loops, vec![id(2)]);
+        assert_eq!(out.cyclic_entities, 2);
         assert_eq!(out.component_of(id(1)), Some([id(0), id(1)].as_slice()));
 
         let none = Cycle {
@@ -203,5 +218,16 @@ mod tests {
         .run(&m)
         .unwrap();
         assert!(!none.is_cyclic());
+        assert!(none.self_loops.is_empty());
+    }
+
+    #[test]
+    fn self_recursion_alone_is_not_a_cycle() {
+        let mut b = ModelBuilder::new();
+        let a = b.entity("model java . . p/A#", EntityKind::Class, "A");
+        b.relate(&RelationKind::Calls, a, a, Provenance::Scip);
+        let out = Cycle::default().run(&b.build()).unwrap();
+        assert!(!out.is_cyclic());
+        assert_eq!(out.self_loops, vec![id(0)]);
     }
 }

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use anyhow::Context;
+
+use crate::IndexError;
 use model_scip::ScipIndex;
 
 use crate::git;
@@ -51,7 +53,7 @@ impl Coverage {
 }
 
 /// FNV-1a: a stable (across builds and platforms) hash for file names.
-fn fnv(s: &str) -> u64 {
+pub(crate) fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -123,7 +125,11 @@ impl DocumentCache {
     /// Stores the documents of `index` (written in `root`) for the source
     /// files with `exts` not modified since. Returns the number of new
     /// entries; does nothing when this index state was already stored.
-    pub fn store(&self, root: &Path, index: &Path, exts: &[&str]) -> anyhow::Result<usize> {
+    pub fn store(&self, root: &Path, index: &Path, exts: &[&str]) -> Result<usize, IndexError> {
+        Ok(self.store_inner(root, index, exts)?)
+    }
+
+    fn store_inner(&self, root: &Path, index: &Path, exts: &[&str]) -> anyhow::Result<usize> {
         let (stamp_name, stamp_val) = stamp(index)?;
         let stamp_file = self.dir.join("stamps").join(stamp_name);
         if std::fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp_val) {
@@ -182,6 +188,14 @@ impl DocumentCache {
     /// cached documents, with its coverage; `None` when none is cached. Only
     /// valid for a clean checkout of `HEAD`.
     pub fn compose(
+        &self,
+        root: &Path,
+        exts: &[&str],
+    ) -> Result<Option<(ScipIndex, Coverage)>, IndexError> {
+        Ok(self.compose_inner(root, exts)?)
+    }
+
+    fn compose_inner(
         &self,
         root: &Path,
         exts: &[&str],
@@ -268,7 +282,11 @@ impl FragmentCache {
     }
 
     /// Stores `bytes`; an existing entry is left alone.
-    pub fn put(&self, tag: &str, path: &str, blob: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    pub fn put(&self, tag: &str, path: &str, blob: &str, bytes: &[u8]) -> Result<(), IndexError> {
+        Ok(self.put_inner(tag, path, blob, bytes)?)
+    }
+
+    fn put_inner(&self, tag: &str, path: &str, blob: &str, bytes: &[u8]) -> anyhow::Result<()> {
         let target = self.entry(tag, path, blob);
         if target.is_file() {
             return Ok(());

@@ -39,7 +39,7 @@ Structure (`../Structure`), its first client.
   runs a grammar's query (capture roles, nesting by extent), `apply.rs` makes
   entities/keys and resolves uses by name (`FragmentSet::compose`); per-file
   serialisable `Fragment` (`Extractor`, `load_fragments`, `FragmentStore`); `grammars.rs` registry (features
-  `java`, `typescript`, `python`); `queries/*.scm` (`@complexity.branch` →
+  `java`, `typescript`, `python`, `rust`; `Desc::Impl` fine kinds are containers named after a type, see README); `queries/*.scm` (`@complexity.branch` →
   `complexity.branches` int prop). Captures documented in its README.
   `ExtractOptions::match_limit` (`--match-limit`, unbounded by default)
   bounds the query cursor (deep expressions are quadratic without); `apply.rs` formats keys in parallel (`file_keys`) before the
@@ -63,19 +63,23 @@ Structure (`../Structure`), its first client.
   `http.endpoint` entities (kinds in `kinds.json`) + `http.calls`/`http.endpoints`
   relations (`Provenance::Frontend`) and owner list props. README holds the
   Model → FamixTypeScript class mapping; ported from Structure's `lang-ts/http.rs`.
-- `crates/model-lang-rust` — rust-analyzer SCIP frontend (`build`/`from_scip`,
+- `crates/model-lang-rust` — rust-analyzer SCIP frontend (owns Rust when an index is loaded; tree-sitter reads `.rs` otherwise) (`build`/`from_scip`,
   `enrich` from the index after linking): modules, `rust.impl` blocks with
   `rust.self_type`/`rust.trait`, `Implements`/`Overrides` and `rust.enum_variant`
   kinds from symbol names (`kinds.json` concepts `RustImpl`/`rustImpls`,
   `RustEnumVariant`/`rustEnumVariants`); no grammar
-- `crates/model-index` — `ensure_index` (reuse / staleness / run, only the
+- `crates/model-index` — typed `IndexError` (`code()`); `IndexOptions::output_dir` +
+  `output_path`/`default_output_dir` (indexes out of the analysed tree); `ensure_index` (reuse / staleness / run, only the
   index's own tool; none for a custom one), `custom.rs` (`CustomIndex`: user-only
   `sh -c` index command, never read from the analysed repo; `--index-command
   LANGUAGE=COMMAND`, `MODEL_INDEX_COMMAND`, cache tag `custom-<hash>`; a custom
   command makes the analysed root a project root), `process::run` (indexer process), `indexers.rs`
   registry (command per output file, hints), `cache.rs` (`DocumentCache`,
   `FragmentCache`, git-blob keyed), `git.rs`. Port of Structure's `pipeline/{indexer,process,progress,scip_cache}`.
-- `crates/model-factory` (crate `model-factory`) — facade `build(root, opts, progress)`: detect → one index
+- `crates/model-factory` (crate `model-factory`) — typed `Error` with stable `code()` (also
+  `ScipError` in model-scip); `IncrementalBuild`: `update` (mtime/size pre-check),
+  `update_paths` (no walk), persistent fragments via `fragment_cache_dir`;
+  `examples/incremental_bench.rs` (scratch copies only). Facade `build(root, opts, progress)`: detect → one index
   job per indexer and outermost marker root → tree-sitter (relations off
   for indexed languages) → link (`Lift`, or `Create` without grammar).
   `examples/build.rs`: defaults to `--reindex never`; never run indexers or
