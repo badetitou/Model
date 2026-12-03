@@ -9,6 +9,7 @@ a grammar crate (behind a Cargo feature), a query, and a row in
 |---|---|---|---|
 | Java | tree-sitter-java 0.23 | `queries/java.scm` | declared (`package`) |
 | TypeScript, TSX | tree-sitter-typescript 0.23 | `queries/typescript.scm` | file path |
+| Rust | tree-sitter-rust 0.24 | `queries/rust.scm` (modules, structs, unions, enums and variants, traits, aliases, functions and methods, constants, fields, macros, `impl` blocks; calls, supertraits, `impl Trait for`, `use` of types, `use` statements as `imports` prop; branches) | file path |
 | Python | tree-sitter-python 0.25 | `queries/python.scm` (imports as `Imports` + `imports` prop, decorators, fields, properties, `__init__`, async, annotations, parameters) | file path |
 
 ## Captures
@@ -30,6 +31,17 @@ baseline. Model adds a few captures.
 | `@access.read` / `.write` / `.read_write` / `.receiver` + `@name` | use of a variable by name: `accesses` with the matching site flags; resolved to a parameter or local of the enclosing member, else a field of an enclosing type, dropped when unknown |
 | `@prop.<key>` | the captured text is added to the `<key>` list prop of the innermost enclosing definition(s) |
 | `@complexity.branch` | a cyclomatic decision point; unique nodes are counted and stored as the `complexity.branches` int prop of the innermost enclosing member (Java, TypeScript, Python queries) |
+
+## Rust `impl` blocks
+
+An `impl` block is a `rust.impl` entity (fine kind of archetype `class`,
+descriptor kind `impl` in `kinds.json`) named after its type and keyed
+`Type:` (`Type+1:`, ... for the next ones), so it never collides with the
+type's own entity. It parents the functions it holds (they become methods)
+and, for `impl Trait for Type`, implements `Trait`: the methods override the
+trait's by name. The block is a container, not a resolution target: a type
+name still resolves to the `struct`/`enum`/`trait`. `model-factory` reads
+Rust with tree-sitter only when there is no rust-analyzer index.
 
 ## Fine kinds are data
 
@@ -116,6 +128,10 @@ parallel through an optional `FragmentStore` (get/put by path and
 - Name resolution ignores receivers and inheritance (`a.save()` resolves to
   "the" `save` only when it is unique).
 - TypeScript imports are module paths: not captured yet.
+- Rust: macro expansions and trait-method dispatch are invisible; `use` of
+  lower-case items (modules, functions) is not a relation; an `impl` for a type
+  defined elsewhere is its own `rust.impl` entity; `Self::f()` resolves like
+  any call, by name.
 - Java nested types in imports (`a.B.C`) are read as namespace `B`.
 - Method decorators that the grammar puts outside the method node attach to
   the enclosing class.

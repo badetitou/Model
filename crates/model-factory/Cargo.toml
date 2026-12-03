@@ -25,6 +25,7 @@ model-link.workspace = true
 model-scip.workspace = true
 model-treesitter.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 serde_json.workspace = true
 ignore.workspace = true
 

@@ -15,6 +15,7 @@ categories = ["development-tools"]
 model-detect.workspace = true
 model-scip.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 ignore.workspace = true
 
 [dev-dependencies]

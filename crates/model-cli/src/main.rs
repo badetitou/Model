@@ -26,7 +26,7 @@ Usage:
   model build <root> [--out <model.json|->] [--reindex never|if-missing|if-stale|always]
                      [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...]
                      [--languages <lang> ...] [--index-command LANGUAGE=COMMAND ...]
-                     [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]
+                     [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]
   model query <model.json> [--key <key>] [--kind <kind>] [--name <substring>]
                            [--file <substring>] [--relation <kind> ...]
                            [--direction in|out|both] [--limit <n>] [--pretty]

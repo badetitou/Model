@@ -14,7 +14,7 @@ All `graph` commands emit JSON except `graph report`, which emits Markdown.
 
 The `model-cli` crate is listed in the repository release pipeline and published
 to [crates.io](https://crates.io) as **`model-cli`** when a version tag (e.g.
-`v0.10.1`) is released. **Whether a given version is already on crates.io depends
+`v0.11.0`) is released. **Whether a given version is already on crates.io depends
 on what has been published:** if you see `model-cli` on crates.io for the version
 you need, you can install the `model` binary:
 

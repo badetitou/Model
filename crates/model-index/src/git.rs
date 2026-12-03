@@ -16,11 +16,10 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
         .output()
         .context("failed to run git")?;
     if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!(crate::IndexError::Git {
+            command: args.join(" "),
+            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -38,7 +37,11 @@ pub(crate) fn common_dir(dir: &Path) -> anyhow::Result<PathBuf> {
 /// Tracked files that git does not see modified take their id from the
 /// index (`ls-files`, no file read); only the others are hashed. On the
 /// OpenJDK (53,000 sources) that is 0.3 s instead of 8.6 s.
-pub fn hash_paths(dir: &Path, paths: &[String]) -> anyhow::Result<Vec<String>> {
+pub fn hash_paths(dir: &Path, paths: &[String]) -> Result<Vec<String>, crate::IndexError> {
+    Ok(hash_paths_inner(dir, paths)?)
+}
+
+fn hash_paths_inner(dir: &Path, paths: &[String]) -> anyhow::Result<Vec<String>> {
     if paths.is_empty() {
         return Ok(vec![]);
     }

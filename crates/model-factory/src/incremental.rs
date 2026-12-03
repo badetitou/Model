@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use model_core::{EntityRef, ModelBuilder, Provenance, Range, SiteFlags};
+
+use model_index::FragmentCache;
 
 use crate::{
     Build, BuildOptions, Model, Progress, RelationKind, RelationRef, build_inner, index, lang_java,
@@ -106,9 +108,18 @@ type Snapshot = BTreeMap<String, String>;
 /// language-enricher facts; numeric IDs are local to each resulting model.
 /// No-op updates skip the entire build. Do not edit the root during an update.
 ///
-/// Disk document/fragment caches are disabled. Indexers may still write their
-/// normal outputs, according to `opts.index.reindex`. With `Never`/`IfMissing`,
-/// changed inputs require a refreshed SCIP index: stale semantics are an error.
+/// The SCIP document cache is disabled, but `opts.fragment_cache_dir` is
+/// honoured: parsed tree-sitter fragments are persisted there, keyed by
+/// content, so a new process starts from them instead of re-parsing (any
+/// directory, git repository or not; a corrupt entry is just re-parsed).
+/// Language-enricher preparations are rebuilt from the sources each run.
+/// Indexers may still write their normal outputs, according to
+/// `opts.index.reindex`. With `Never`/`IfMissing`, changed inputs require a
+/// refreshed SCIP index: stale semantics are an error.
+///
+/// A no-change [`Self::update`] still walks the tree but re-hashes only files
+/// whose size or modification time moved; [`Self::update_paths`] skips the
+/// walk when the caller already knows what changed.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -129,7 +140,7 @@ pub struct IncrementalBuild {
     root: PathBuf,
     opts: BuildOptions,
     build: Build,
-    snapshot: Snapshot,
+    scan: Scan,
     state: BuildState,
 }
 
@@ -139,25 +150,33 @@ impl IncrementalBuild {
         root: &Path,
         mut opts: BuildOptions,
         progress: &dyn Fn(Progress),
-    ) -> anyhow::Result<Self> {
-        let root = root
-            .canonicalize()
-            .context("resolving incremental build root")?;
+    ) -> crate::Result<Self> {
+        let root = root.canonicalize().map_err(|source| crate::Error::Io {
+            context: format!("resolving incremental build root {}", root.display()),
+            source,
+        })?;
+        // The document cache is off, but the indexers must still stay out of
+        // the checkout: resolve the default output directory before it goes.
+        if opts.index.output_dir.is_none()
+            && let Some(app) = opts.cache.as_deref()
+        {
+            opts.index.output_dir = index::default_output_dir(&root, app);
+        }
         opts.cache = None;
-        opts.fragment_cache_dir = None;
         opts.from_cache = false;
-        let snapshot = snapshot(&root, &opts)?;
+        let scan = scan(&root, &opts, None)?;
         let mut state = BuildState {
-            inputs: snapshot,
+            inputs: scan.ids.clone(),
+            disk: opts.fragment_cache_dir.clone().map(FragmentCache::at),
             ..BuildState::default()
         };
         let build = build_inner(&root, &opts, progress, Some(&mut state))?;
-        let snapshot = snapshot_inputs(&root, &opts, &mut state)?;
+        let scan = snapshot_inputs(&root, &opts, &mut state, &scan)?;
         Ok(Self {
             root,
             opts,
             build,
-            snapshot,
+            scan,
             state,
         })
     }
@@ -174,11 +193,39 @@ impl IncrementalBuild {
 
     /// Atomically replaces the retained model on success. On error, the old
     /// model and baseline remain available, so the update can be retried.
-    pub fn update(&mut self, progress: &dyn Fn(Progress)) -> anyhow::Result<Update> {
+    pub fn update(&mut self, progress: &dyn Fn(Progress)) -> crate::Result<Update> {
         let started = Instant::now();
-        let current = snapshot(&self.root, &self.opts)?;
-        let files = file_changes(&self.snapshot, &current);
+        let current = scan(&self.root, &self.opts, Some(&self.scan))?;
+        self.apply(current, started, progress)
+    }
+
+    /// Like [`Self::update`], for a caller that already knows which files
+    /// changed (from `git status`, a file watcher, …): only those are
+    /// examined, with no directory walk. The paths are relative to the root
+    /// or absolute under it; a missing file is a removal, a directory means
+    /// everything under it. The caller promises the list is complete: a
+    /// change it leaves out is not seen until the next [`Self::update`].
+    /// Paths a full update would skip (`.git`, `node_modules`, `.idea`) are
+    /// ignored; pass paths git does not ignore.
+    pub fn update_paths<P: AsRef<Path>>(
+        &mut self,
+        paths: &[P],
+        progress: &dyn Fn(Progress),
+    ) -> crate::Result<Update> {
+        let started = Instant::now();
+        let current = scan_paths(&self.root, &self.scan, paths)?;
+        self.apply(current, started, progress)
+    }
+
+    fn apply(
+        &mut self,
+        current: Scan,
+        started: Instant,
+        progress: &dyn Fn(Progress),
+    ) -> crate::Result<Update> {
+        let files = file_changes(&self.scan.ids, &current.ids);
         if files.is_empty() {
+            self.scan = current;
             return Ok(Update {
                 files,
                 changes: ModelChanges::default(),
@@ -190,7 +237,7 @@ impl IncrementalBuild {
         }
 
         let mut state = self.state.clone();
-        state.inputs = current;
+        state.inputs = current.ids.clone();
         state.used.clear();
         state.enrichments = treesitter::LoadStats::default();
         state.used_indexes.clear();
@@ -204,7 +251,7 @@ impl IncrementalBuild {
             .any(|p| !p.ends_with(".scip"));
         let next = build_inner(&self.root, &self.opts, progress, Some(&mut state))?;
         let changes = model_changes(self.model(), &next.model);
-        let snapshot = snapshot_inputs(&self.root, &self.opts, &mut state)?;
+        let scan = snapshot_inputs(&self.root, &self.opts, &mut state, &current)?;
         state.fragments.retain(|p, _| state.used.contains(p));
         state.indexes.retain(|p, _| state.used_indexes.contains(p));
         state.java.retain(|p, _| state.inputs.contains_key(p));
@@ -219,7 +266,7 @@ impl IncrementalBuild {
             elapsed: started.elapsed(),
         };
         self.build = next;
-        self.snapshot = snapshot;
+        self.scan = scan;
         self.state = state;
         Ok(update)
     }
@@ -238,6 +285,7 @@ pub(crate) struct BuildState {
     used_indexes: BTreeSet<PathBuf>,
     enrichments: treesitter::LoadStats,
     pub(crate) refresh_indexes: bool,
+    disk: Option<FragmentCache>,
 }
 
 impl BuildState {
@@ -345,24 +393,46 @@ impl BuildState {
         let mut stats = treesitter::LoadStats::default();
         let mut selected = Vec::new();
         for path in files.filter(|p| extractor.language_of(p).is_some()) {
-            let blob = self.inputs.get(path).with_context(|| {
-                format!("source {path} was added during the build; retry the update")
-            })?;
+            let blob = self
+                .inputs
+                .get(path)
+                .ok_or_else(|| crate::Error::InputChanged {
+                    what: format!("source {path} was added during the build"),
+                })?;
             let fragment = match self.fragments.get(path) {
                 Some((old, f)) if old == blob => {
                     stats.reused += 1;
                     f.clone()
                 }
                 _ => {
-                    let src = std::fs::read(root.join(path))
-                        .with_context(|| format!("reading {path}"))?;
-                    let f = extractor
-                        .fragment(path, &src)?
-                        .with_context(|| format!("no grammar for {path}"))?;
-                    let f = Arc::new(f);
+                    let tag = extractor.tag(path);
+                    let cached = self
+                        .disk
+                        .as_ref()
+                        .zip(tag.as_deref())
+                        .and_then(|(d, t)| d.get(t, path, blob))
+                        .and_then(|b| serde_json::from_slice::<treesitter::Fragment>(&b).ok())
+                        .filter(|f| f.path == *path);
+                    let f = if let Some(f) = cached {
+                        stats.reused += 1;
+                        Arc::new(f)
+                    } else {
+                        let src = std::fs::read(root.join(path))
+                            .with_context(|| format!("reading {path}"))?;
+                        let f = extractor
+                            .fragment(path, &src)?
+                            .with_context(|| format!("no grammar for {path}"))?;
+                        if let (Some(d), Some(t), Ok(bytes)) =
+                            (&self.disk, &tag, serde_json::to_vec(&f))
+                        {
+                            // A failed write only costs a re-parse later.
+                            let _ = d.put(t, path, blob, &bytes);
+                        }
+                        stats.extracted += 1;
+                        Arc::new(f)
+                    };
                     self.fragments
                         .insert(path.clone(), (blob.clone(), f.clone()));
-                    stats.extracted += 1;
                     f
                 }
             };
@@ -394,11 +464,9 @@ impl BuildState {
         } else if self.refresh_indexes {
             match opts.reindex {
                 index::Reindex::Never | index::Reindex::IfMissing => {
-                    bail!(
-                        "inputs changed but SCIP index {} was not refreshed; \
-                         regenerate it or allow reindexing",
-                        path.display()
-                    );
+                    bail!(crate::Error::IndexStale {
+                        path: path.to_path_buf()
+                    });
                 }
                 index::Reindex::IfStale | index::Reindex::Always => {
                     opts.reindex = index::Reindex::Always;
@@ -434,9 +502,9 @@ fn prepare<T>(
     path: &str,
     parse: impl FnOnce(&str, &str) -> anyhow::Result<T>,
 ) -> anyhow::Result<Arc<T>> {
-    let id = inputs
-        .get(path)
-        .with_context(|| format!("source {path} appeared during the build; retry the update"))?;
+    let id = inputs.get(path).ok_or_else(|| crate::Error::InputChanged {
+        what: format!("source {path} appeared during the build"),
+    })?;
     if let Some((old, facts)) = cache.get(path)
         && old == id
     {
@@ -462,24 +530,29 @@ fn snapshot_inputs(
     root: &Path,
     opts: &BuildOptions,
     state: &mut BuildState,
-) -> anyhow::Result<Snapshot> {
-    let current = snapshot(root, opts)?;
+    prev: &Scan,
+) -> anyhow::Result<Scan> {
+    let current = scan(root, opts, Some(prev))?;
+    let current = &current;
     for (path, (id, _)) in &state.indexes {
         if !state.used_indexes.contains(path) {
             continue;
         }
-        let relative = path
-            .strip_prefix(root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        if current.get(&relative) != Some(id) {
-            bail!(
-                "SCIP index {} changed during the build; retry the update",
-                path.display()
-            );
+        let moved = match path.strip_prefix(root) {
+            Ok(relative) => {
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                current.ids.get(&relative) != Some(id)
+            }
+            // An index in the output directory is not among the inputs.
+            Err(_) => index_id(path)? != *id,
+        };
+        if moved {
+            bail!(crate::Error::InputChanged {
+                what: format!("SCIP index {} changed during the build", path.display())
+            });
         }
     }
-    let changes = file_changes(&state.inputs, &current);
+    let changes = file_changes(&state.inputs, &current.ids);
     if changes
         .added
         .iter()
@@ -487,13 +560,149 @@ fn snapshot_inputs(
         .chain(&changes.modified)
         .any(|p| !p.ends_with(".scip"))
     {
-        bail!("repository inputs changed during the build; retry the update");
+        bail!(crate::Error::InputChanged {
+            what: "repository inputs changed during the build".into()
+        });
     }
-    state.inputs = current.clone();
-    Ok(current)
+    state.inputs = current.ids.clone();
+    Ok(current.clone())
 }
 
-fn snapshot(root: &Path, opts: &BuildOptions) -> anyhow::Result<Snapshot> {
+/// Size and modification time of a file when it was hashed; `settled` says
+/// the file was already older than the filesystem's timestamp granularity
+/// then, so equal metadata later really means equal content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Meta {
+    mtime_ns: u128,
+    size: u64,
+    settled: bool,
+}
+
+/// Blob id and metadata of every input.
+#[derive(Debug, Clone, Default)]
+struct Scan {
+    ids: Snapshot,
+    meta: BTreeMap<String, Meta>,
+}
+
+/// Coarsest timestamp granularity we guard against (FAT, HFS+: 1-2 s).
+const RACY_NS: u128 = 2_000_000_000;
+
+fn meta_of(path: &Path) -> Option<Meta> {
+    let m = std::fs::metadata(path).ok()?;
+    let mtime = m.modified().ok()?;
+    let mtime_ns = mtime.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(Meta {
+        mtime_ns,
+        size: m.len(),
+        settled: mtime_ns + RACY_NS <= now_ns,
+    })
+}
+
+/// Blob ids for `paths`, taking the previous id when the metadata still
+/// matches a settled previous scan, and hashing only the others.
+fn hash_with(root: &Path, paths: Vec<String>, prev: Option<&Scan>) -> anyhow::Result<Scan> {
+    let mut out = Scan::default();
+    let mut to_hash: Vec<(String, Option<Meta>)> = Vec::new();
+    for p in paths {
+        let now = meta_of(&root.join(&p));
+        let reuse = prev.and_then(|prev| {
+            let old = prev.meta.get(&p)?;
+            (old.settled && Some(*old) == now.map(|n| Meta { settled: true, ..n }))
+                .then(|| prev.ids.get(&p).cloned())
+                .flatten()
+        });
+        match (reuse, now) {
+            (Some(id), Some(m)) => {
+                out.ids.insert(p.clone(), id);
+                out.meta.insert(p, m);
+            }
+            (_, m) => to_hash.push((p, m)),
+        }
+    }
+    let names: Vec<String> = to_hash.iter().map(|(p, _)| p.clone()).collect();
+    let ids = index::blob_ids(root, &names)?;
+    for ((p, m), id) in to_hash.into_iter().zip(ids) {
+        out.ids.insert(p.clone(), id);
+        if let Some(m) = m {
+            out.meta.insert(p, m);
+        }
+    }
+    Ok(out)
+}
+
+const SKIPPED: [&str; 3] = [".git", "node_modules", ".idea"];
+
+/// The changed `paths` applied to `prev` without walking the tree.
+fn scan_paths<P: AsRef<Path>>(root: &Path, prev: &Scan, paths: &[P]) -> crate::Result<Scan> {
+    let mut rels: BTreeSet<String> = BTreeSet::new();
+    let mut dirs: Vec<String> = Vec::new();
+    for p in paths {
+        let p = p.as_ref();
+        let rel = if p.is_absolute() {
+            p.strip_prefix(root).ok().map(Path::to_path_buf)
+        } else {
+            Some(p.to_path_buf())
+        };
+        let invalid = || crate::Error::InvalidPath { path: p.into() };
+        let rel = rel.ok_or_else(invalid)?;
+        let mut parts = Vec::new();
+        for c in rel.components() {
+            match c {
+                std::path::Component::Normal(n) => parts.push(n.to_string_lossy().into_owned()),
+                std::path::Component::CurDir => {}
+                _ => return Err(invalid()),
+            }
+        }
+        if parts.is_empty() || parts.iter().any(|n| SKIPPED.contains(&n.as_str())) {
+            continue;
+        }
+        let rel = parts.join("/");
+        if root.join(&rel).is_dir() {
+            dirs.push(rel);
+        } else {
+            rels.insert(rel);
+        }
+    }
+    // A directory stands for everything under it, now and before.
+    for d in &dirs {
+        let prefix = format!("{d}/");
+        rels.extend(prev.ids.keys().filter(|k| k.starts_with(&prefix)).cloned());
+        let mut walker = ignore::WalkBuilder::new(root.join(d));
+        walker.hidden(false).require_git(false).filter_entry(|e| {
+            !e.file_type().is_some_and(|t| t.is_dir())
+                || !SKIPPED.iter().any(|n| e.file_name() == *n)
+        });
+        for e in walker.build().flatten() {
+            if e.path().is_file()
+                && let Ok(r) = e.path().strip_prefix(root)
+            {
+                rels.insert(r.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut next = prev.clone();
+    let mut present = Vec::new();
+    for rel in rels {
+        if root.join(&rel).is_file() {
+            present.push(rel);
+        } else {
+            next.ids.remove(&rel);
+            next.meta.remove(&rel);
+        }
+    }
+    // Never trust the old metadata of a path the caller reported changed.
+    let hashed = hash_with(root, present, None)?;
+    next.ids.extend(hashed.ids);
+    next.meta.extend(hashed.meta);
+    Ok(next)
+}
+
+fn scan(root: &Path, opts: &BuildOptions, prev: Option<&Scan>) -> anyhow::Result<Scan> {
     let mut walker = ignore::WalkBuilder::new(root);
     walker.hidden(false).require_git(false).filter_entry(|e| {
         !e.file_type().is_some_and(|t| t.is_dir())
@@ -538,8 +747,7 @@ fn snapshot(root: &Path, opts: &BuildOptions) -> anyhow::Result<Snapshot> {
         .collect();
     paths.sort();
     paths.dedup();
-    let ids = index::blob_ids(root, &paths)?;
-    Ok(paths.into_iter().zip(ids).collect())
+    hash_with(root, paths, prev)
 }
 
 fn file_changes(old: &Snapshot, new: &Snapshot) -> FileChanges {

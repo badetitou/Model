@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-03
+
+Gaps found by running the incremental build on a real Rust/TypeScript/Python
+project. **Breaking** (hence 0.11): typed errors replace `anyhow::Error` in the
+signatures listed below, `Cycles` no longer lists self-recursion as a cycle, and
+`IndexOptions` has a new public field (code building it with a struct literal
+needs `..Default::default()`).
+
+### Added
+
+- **Rust tree-sitter frontend** (`rust` feature of `model-treesitter`, on by
+  default; `queries/rust.scm`): modules, structs, unions, enums and variants,
+  traits, aliases, functions and methods, constants, fields, macros and
+  `impl` blocks (`rust.impl` containers keyed `Type:`), with calls, supertraits,
+  `impl Trait for Type`, overrides, `use` of project types, type references and
+  cyclomatic complexity. A build without SCIP now models Rust. With a
+  rust-analyzer index, SCIP still owns Rust, unchanged.
+- `IndexOptions::output_dir` / `--index-dir`: SCIP indexes are written outside
+  the analysed checkout, by default under `<git-common-dir>/<cache>/indexes`
+  (one file per checkout, project root and tool). A fresh index the user left
+  in the tree is still read, never rewritten. `model_index::{output_path,
+  default_output_dir}`. Custom commands get an absolute `{output}` then.
+- `IncrementalBuild` honours `BuildOptions::fragment_cache_dir`: fragments
+  persist across processes (any directory, git or not); corrupt entries are
+  re-parsed.
+- `IncrementalBuild::update_paths(&[...])`: update from a known list of changed
+  paths (`git status`, a watcher) with no directory walk.
+- Typed errors with stable codes: `model_factory::Error` (`factory.*`),
+  `model_scip::ScipError` (`scip.*`), `model_index::IndexError` (`index.*`),
+  each with `code()`; `Error::is_retryable()`.
+- `Cycles::self_loops`; GraphQL `runAnalysis("cycles")` returns `selfLoops`,
+  `model analysis … cycles` returns `self_loops`.
+- `examples/incremental_bench.rs` and the numbers in `docs/usage.md` ("What a
+  changed file costs").
+
+### Changed
+
+- **Breaking:** `model_factory::{build, IncrementalBuild::new, update}` return
+  `model_factory::Result` (`Error`); `model_scip::{load, from_bytes, tool}`
+  return `ScipError`; `model_index::{blob_ids, DocumentCache::{store, compose},
+  FragmentCache::put}` return `IndexError`. All implement `std::error::Error`,
+  so `?` into `anyhow` is unchanged.
+- **Breaking:** `Cycles::components` holds only cycles of two or more entities;
+  direct recursion is in `self_loops`, and `is_cyclic()` ignores it.
+- `IncrementalBuild::update` re-hashes only files whose size or modification
+  time moved (files modified within 2 s of their last hash are always
+  re-hashed): a no-change update walks but no longer hashes.
+- `thiserror` is a dependency of `model-scip`, `model-index` and `model-factory`.
+
 ## 0.10.1 — 2026-12-02
 
 ### Fixed

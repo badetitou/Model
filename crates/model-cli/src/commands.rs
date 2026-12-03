@@ -152,6 +152,9 @@ pub fn build(args: &mut Args) -> Result<()> {
                 opts.index
                     .set_custom(CustomIndex::parse(&spec).map_err(anyhow::Error::msg)?);
             }
+            "--index-dir" => {
+                opts.index.output_dir = Some(PathBuf::from(next(args, "--index-dir <dir>")?));
+            }
             "--fragment-cache" => {
                 opts.fragment_cache_dir =
                     Some(PathBuf::from(next(args, "--fragment-cache <dir>")?));
@@ -173,7 +176,7 @@ pub fn build(args: &mut Args) -> Result<()> {
             "--pretty" => pretty = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]"
+                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]"
                 );
                 return Ok(());
             }

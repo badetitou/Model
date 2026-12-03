@@ -12,7 +12,9 @@
 //!
 //! The crates are re-exported for direct use.
 
+mod error;
 mod incremental;
+pub use error::{Error, Result};
 pub use incremental::{
     EntityChanges, FileChanges, IncrementalBuild, ModelChanges, RelationChange, Update,
 };
@@ -212,6 +214,35 @@ fn output_for(abs: &Path, indexer: &Indexer, custom: bool, shared_root: bool) ->
     }
 }
 
+/// The index file of a job when indexes go to an output directory: the one
+/// there if it exists, else a pre-existing index the user left in the
+/// checkout when it is ours and usable as is (read, never rewritten:
+/// fresh, or any age when reindexing is off), else the output directory,
+/// where the indexer will write.
+fn choose_output(
+    abs: &Path,
+    legacy: &str,
+    out: PathBuf,
+    indexer: &Indexer,
+    custom: bool,
+    exts: &[&str],
+    opts: &IndexOptions,
+) -> String {
+    let out_name = out.to_string_lossy().into_owned();
+    let in_tree = abs.join(legacy);
+    if out.is_file() || !in_tree.is_file() || opts.reindex == Reindex::Always {
+        return out_name;
+    }
+    let ours = custom || matches!(model_scip::tool(&in_tree), Ok(Some(t)) if t == indexer.name);
+    let usable = matches!(opts.reindex, Reindex::Never | Reindex::IfMissing)
+        || model_index::newer_sources(abs, exts, &in_tree) == 0;
+    if ours && usable {
+        legacy.to_string()
+    } else {
+        out_name
+    }
+}
+
 /// A project root for messages: `.` for the analysed root itself.
 fn shown(root: &Path) -> String {
     if root.as_os_str().is_empty() {
@@ -250,12 +281,8 @@ pub fn default_model() -> Model {
     b.build()
 }
 
-pub fn build(
-    root: &Path,
-    opts: &BuildOptions,
-    progress: &dyn Fn(Progress),
-) -> anyhow::Result<Build> {
-    build_inner(root, opts, progress, None)
+pub fn build(root: &Path, opts: &BuildOptions, progress: &dyn Fn(Progress)) -> Result<Build> {
+    Ok(build_inner(root, opts, progress, None)?)
 }
 
 fn build_inner(
@@ -268,7 +295,7 @@ fn build_inner(
         progress(Progress { step, pct, detail })
     };
     if !root.is_dir() {
-        bail!("not a directory: {}", root.display());
+        bail!(Error::NotADirectory(root.to_path_buf()));
     }
     let mut warnings = Vec::new();
 
@@ -314,6 +341,10 @@ fn build_inner(
         }
     }
 
+    let out_dir = opts.index.output_dir.clone().or_else(|| {
+        let app = opts.cache.as_deref()?;
+        model_index::default_output_dir(root, app)
+    });
     let shared: Vec<bool> = jobs
         .iter()
         .map(|j| jobs.iter().filter(|o| o.root == j.root).count() > 1)
@@ -332,7 +363,22 @@ fn build_inner(
         let detail = format!("{tool} in {}", shown(&job.root));
         step("indexing", base, Some(detail.clone()));
         let exts = extensions(job.indexer);
-        let output = output_for(&abs, job.indexer, job.custom.is_some(), shared[i]);
+        let legacy = output_for(&abs, job.indexer, job.custom.is_some(), shared[i]);
+        let output = match &out_dir {
+            Some(dir) => {
+                let out = model_index::output_path(dir, root, &job.root, job.indexer);
+                choose_output(
+                    &abs,
+                    &legacy,
+                    out,
+                    job.indexer,
+                    job.custom.is_some(),
+                    &exts,
+                    &opts.index,
+                )
+            }
+            None => legacy,
+        };
         let tag = job
             .custom
             .as_ref()
@@ -390,7 +436,9 @@ fn build_inner(
                 }
                 let loaded = match memory.as_deref_mut() {
                     Some(state) => state.load_index(&path, prepare_index),
-                    None => model_scip::load(&path).map(prepare_index),
+                    None => model_scip::load(&path)
+                        .map(prepare_index)
+                        .map_err(anyhow::Error::from),
                 };
                 match loaded {
                     Ok(idx) => {
@@ -412,11 +460,10 @@ fn build_inner(
                 .as_ref()
                 .is_some_and(|s| s.requires_index(&abs.join(&output)))
             {
-                bail!(
-                    "cannot refresh the SCIP index in {}: {}",
-                    abs.display(),
-                    warnings.join("\n")
-                );
+                bail!(Error::IndexUnavailable {
+                    dir: abs.clone(),
+                    details: warnings.join("\n"),
+                });
             }
         }
         if let Some((idx, origin)) = got {
@@ -435,6 +482,10 @@ fn build_inner(
         .iter()
         .map(|l| l.language.as_str())
         .filter(|l| has_grammar(l))
+        // Rust is modelled by its rust-analyzer index when there is one (the
+        // SCIP frontend names `impl` blocks and overrides from symbols);
+        // tree-sitter is the frontend without it.
+        .filter(|l| !(*l == "rust" && indexed.contains("rust")))
         .map(String::from)
         .collect();
     let fragment_cache = opts
@@ -547,7 +598,7 @@ fn build_inner(
     let mut rust: Option<lang_rust::RustStats> = None;
     for (job, idx, origin) in indexes {
         let is_rust = job.indexer.languages.contains(&"rust");
-        let unmapped = if job.indexer.languages.iter().any(|l| has_grammar(l)) {
+        let unmapped = if !is_rust && job.indexer.languages.iter().any(|l| has_grammar(l)) {
             Unmapped::Lift
         } else {
             Unmapped::Create
@@ -558,8 +609,8 @@ fn build_inner(
         };
         let link = model_link::link(&mut b, &idx, &lo);
         if is_rust {
-            // Rust has no grammar: its index is linked with `Create`, then the
-            // SCIP frontend rebuilds what rust-analyzer only encodes in symbol
+            // With an index, Rust is not read by tree-sitter: the index is
+            // linked with `Create`, then the SCIP frontend rebuilds what rust-analyzer only encodes in symbol
             // names (`impl` blocks, trait implementations and overrides).
             rust.get_or_insert_with(lang_rust::RustStats::default)
                 .merge(lang_rust::enrich(&mut b, &idx));

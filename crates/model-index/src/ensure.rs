@@ -31,6 +31,44 @@ pub struct IndexOptions {
     /// User-supplied index commands, replacing the built-in indexer of their
     /// language. Never taken from the analysed repository.
     pub custom: Vec<CustomIndex>,
+    /// Directory the indexers write their `.scip` files to, instead of the
+    /// analysed checkout (see [`output_path`]). `None`: in the project root,
+    /// as `index.scip` (`index.<tool>.scip` when taken). `model-factory`
+    /// fills it with the Model cache directory when a cache is configured.
+    /// Custom commands then get an absolute `{output}` / `MODEL_INDEX_OUTPUT`.
+    pub output_dir: Option<PathBuf>,
+}
+
+/// Where `indexer` writes the index of `project_root` (relative to
+/// `analysed_root`, `""` = itself) under `dir`: one file per checkout,
+/// project root and tool, so checkouts and nested projects never collide.
+pub fn output_path(
+    dir: &Path,
+    analysed_root: &Path,
+    project_root: &Path,
+    indexer: &Indexer,
+) -> PathBuf {
+    let canon = analysed_root
+        .canonicalize()
+        .unwrap_or_else(|_| analysed_root.to_path_buf());
+    let slug: String = project_root
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect();
+    let slug = if slug.is_empty() { "root".into() } else { slug };
+    dir.join(format!(
+        "{:016x}",
+        crate::cache::fnv(&canon.to_string_lossy())
+    ))
+    .join(format!("{}-{slug}.scip", indexer.name))
+}
+
+/// `<git-common-dir>/<app>/indexes`: the default output directory next to
+/// the Model caches; `None` outside git.
+pub fn default_output_dir(root: &Path, app: &str) -> Option<PathBuf> {
+    let common = crate::git::common_dir(root).ok()?;
+    Some(common.join(app).join("indexes"))
 }
 
 impl IndexOptions {
@@ -54,6 +92,7 @@ impl Default for IndexOptions {
             reindex: Reindex::default(),
             timeout_secs: default_timeout(),
             custom: Vec::new(),
+            output_dir: None,
         }
     }
 }
@@ -169,6 +208,9 @@ pub fn ensure_index(
             (cmd, indexer.hint(root))
         }
     };
+    if let Some(parent) = index.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     match process::run(root, cmd, opts.timeout_secs, progress, hint.as_deref()) {
         Ok(()) if index.is_file() => Some((index, IndexSource::Indexed)),
         Ok(()) => {
@@ -251,6 +293,7 @@ mod tests {
                 reindex,
                 timeout_secs: 1,
                 custom: Vec::new(),
+                output_dir: None,
             };
             ensure_index(
                 &d,

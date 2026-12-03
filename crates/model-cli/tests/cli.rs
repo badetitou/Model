@@ -400,7 +400,7 @@ fn graph_projection_has_a_versioned_deterministic_shape() {
     let value = json(&first);
 
     assert_eq!(value["schema"], "model.graph/1");
-    assert_eq!(value["summary"]["producer"], "model 0.10.1");
+    assert_eq!(value["summary"]["producer"], "model 0.11.0");
     assert_eq!(value["summary"]["entities"], 5);
     assert_eq!(value["summary"]["relations"], 3);
     assert_eq!(value["summary"]["sites"], 3);

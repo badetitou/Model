@@ -12,10 +12,11 @@ keywords = ["code-analysis", "static-analysis", "tree-sitter", "scip", "code-mod
 categories = ["development-tools"]
 
 [features]
-default = ["java", "typescript", "python"]
+default = ["java", "typescript", "python", "rust"]
 java = ["dep:tree-sitter-java"]
 typescript = ["dep:tree-sitter-typescript"]
 python = ["dep:tree-sitter-python"]
+rust = ["dep:tree-sitter-rust"]
 
 [dependencies]
 model-core.workspace = true
@@ -30,6 +31,7 @@ tree-sitter.workspace = true
 tree-sitter-java = { workspace = true, optional = true }
 tree-sitter-typescript = { workspace = true, optional = true }
 tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
 
 [dev-dependencies]
 model-link.workspace = true

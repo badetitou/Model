@@ -800,6 +800,11 @@ fn run_cycles(model: &Model, args: &Map<String, Json>) -> Res<Json> {
         "count": components.len(),
         "cyclicEntities": cyclic_entities,
         "components": components,
+        "selfLoops": cycles
+            .self_loops
+            .iter()
+            .map(|id| entity_json(model, *id))
+            .collect::<Vec<_>>(),
     }))
 }
 

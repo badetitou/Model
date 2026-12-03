@@ -104,7 +104,7 @@ pub(crate) fn apply(
 
         let mut ids: Vec<EntityId> = Vec::with_capacity(f.defs.len());
         for (d, key) in f.defs.iter().zip(&def_keys) {
-            let attached = d.fine.is_some_and(|f| f.desc != Desc::Archetype);
+            let attached = d.fine.is_some_and(|f| f.desc.is_attached());
             let parent_id = match d.parent {
                 Some(p) => ids[p],
                 None if attached => file,
@@ -133,6 +133,8 @@ pub(crate) fn apply(
                     EntityKind::Field | EntityKind::Property | EntityKind::Constant
                 ) {
                     fields.entry((parent_id, d.name.clone())).or_insert(id);
+                } else if d.fine.is_some_and(|f| f.desc == Desc::Impl) {
+                    // A container named after its type: not the type.
                 } else if d.kind.is_type() {
                     types.entry(d.name.clone()).or_default().push(id);
                 } else if d.kind.is_callable() {
@@ -222,7 +224,17 @@ pub(crate) fn apply(
                 (RelationKind::Calls, to)
             }
             UseKind::Imports => {
-                let to = resolve_qualified(b, ctx, &p.name, stats);
+                // Languages without declared namespaces write the imported
+                // item alone (Rust `use a::B` captures `B`): a unique project
+                // type of that name is the target.
+                let local = (ctx.separator.is_none() && !p.name.contains('.'))
+                    .then(|| index.types.get(&p.name))
+                    .flatten()
+                    .and_then(|v| match v.as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    });
+                let to = local.unwrap_or_else(|| resolve_qualified(b, ctx, &p.name, stats));
                 stats.imports += 1;
                 (RelationKind::Imports, to)
             }
@@ -312,7 +324,7 @@ fn file_keys(f: &Fragment) -> Option<FileKeys> {
     let mut defs: Vec<String> = Vec::with_capacity(f.defs.len());
     let mut seen: HashMap<String, u32> = HashMap::new();
     for d in &f.defs {
-        let attached = d.fine.is_some_and(|f| f.desc != Desc::Archetype);
+        let attached = d.fine.is_some_and(|f| f.desc.is_attached());
         // Top-level comments and annotations hang from the file: their
         // keys are positional or numbered, only unique per file.
         let parent: &str = match d.parent {
@@ -328,7 +340,7 @@ fn file_keys(f: &Fragment) -> Option<FileKeys> {
             Desc::Archetype => Descriptor::for_kind(d.kind, desc_name),
             Desc::Parameter => Descriptor::Parameter(d.name.clone()),
             Desc::TypeParameter => Descriptor::TypeParameter(d.name.clone()),
-            Desc::Meta => Descriptor::Meta(d.name.clone()),
+            Desc::Meta | Desc::Impl => Descriptor::Meta(d.name.clone()),
             Desc::Site => {
                 Descriptor::Meta(format!("L{}C{}", d.range.start_line + 1, d.range.start_col))
             }
@@ -347,7 +359,7 @@ fn file_keys(f: &Fragment) -> Option<FileKeys> {
                 );
             }
             *n += 1;
-        } else if attached {
+        } else if attached || d.fine.is_some_and(|f| f.desc == Desc::Impl) {
             // Same-named siblings (`@A @A`, shadowing lambda params,
             // two locals `i`): numbered in declaration order.
             let n = seen.entry(key.clone()).or_insert(0);

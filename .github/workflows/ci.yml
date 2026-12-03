@@ -47,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -p model-treesitter --locked --no-default-features
       - run: |
-          for f in java typescript python; do
+          for f in java typescript python rust; do
             cargo check -p model-treesitter --locked --no-default-features --features "$f"
           done
 

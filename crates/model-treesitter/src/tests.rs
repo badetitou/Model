@@ -965,3 +965,96 @@ fn match_limit_is_off_by_default_and_changes_the_cache_tag() {
     assert_ne!(tag(None), tag(Some(1024)));
     assert!(tag(Some(1024)).ends_with("-m1024"));
 }
+
+const RUST_LIB: &str = r#"use std::fmt;
+use crate::shapes::{Shape, Circle as Round};
+
+pub struct Point { x: i32, y: i32 }
+
+pub enum Mode { On, Off }
+
+pub trait Draw: fmt::Debug {
+    fn draw(&self);
+}
+
+impl Point {
+    pub fn new(x: i32, y: i32) -> Self { Point { x, y } }
+    pub fn len(&self) -> i32 { if self.x > 0 && self.y > 0 { self.x } else { helper(self.y) } }
+}
+
+impl Draw for Point {
+    fn draw(&self) { self.len(); helper(1); }
+}
+
+fn helper(n: i32) -> i32 { match n { 0 => 1, _ => n } }
+
+mod inner {
+    pub fn deep() { super::helper(2); }
+}
+"#;
+
+const RUST_SHAPES: &str = r#"pub trait Shape {}
+pub struct Circle;
+impl Shape for Circle {}
+"#;
+
+#[test]
+fn rust_entities_keys_and_relations() {
+    let (m, st) = model(&[("src/lib.rs", RUST_LIB), ("src/shapes.rs", RUST_SHAPES)]);
+    assert_eq!(st.files_with_errors, 0);
+    let key = |k: &str| format!("model rust . . src/`lib.rs`/{k}");
+    let kind_of = |k: &str| m.by_key(&key(k)).map(|e| e.kind());
+    assert_eq!(kind_of("Point#"), Some(K::Struct));
+    assert_eq!(kind_of("Mode#"), Some(K::Enum));
+    assert_eq!(kind_of("Draw#"), Some(K::Trait));
+    assert_eq!(kind_of("helper()."), Some(K::Function));
+    assert_eq!(kind_of("inner/"), Some(K::Namespace));
+    assert_eq!(kind_of("Point#x."), Some(K::Field));
+    assert_eq!(kind_of("Mode#On."), Some(K::Constant));
+    // `impl` blocks: containers keyed apart from their type, holding methods.
+    let impl_ = m.by_key(&key("Point:")).expect("inherent impl");
+    assert_eq!(impl_.kind(), K::Class);
+    let methods: Vec<_> = impl_.children().map(|e| e.name().to_string()).collect();
+    assert_eq!(methods, ["new", "len"]);
+    assert!(
+        impl_.children().all(|c| c.kind() == K::Method),
+        "functions in an impl are methods"
+    );
+    let trait_impl = m.by_key(&key("Point+1:")).expect("trait impl");
+    let implemented: Vec<_> = trait_impl
+        .outgoing()
+        .filter(|r| r.kind() == &R::Implements)
+        .map(|r| r.to().key().to_string())
+        .collect();
+    assert_eq!(implemented, [key("Draw#")]);
+    // Calls: by name, the enclosing impl first, else the only candidate.
+    let calls = |from: &str| -> Vec<String> {
+        m.by_key(&key(from))
+            .unwrap()
+            .outgoing()
+            .filter(|r| r.kind() == &R::Calls)
+            .map(|r| r.to().name().to_string())
+            .collect()
+    };
+    assert_eq!(calls("Point+1:draw()."), ["len", "helper"]);
+    assert_eq!(calls("inner/deep()."), ["helper"]);
+    // Supertraits and imports of project types.
+    let draw = m.by_key(&key("Draw#")).unwrap();
+    assert!(draw.outgoing().any(|r| r.kind() == &R::Inherits));
+    let file = m.by_key("model rust . . src/`lib.rs`/").unwrap();
+    let imported: Vec<_> = file
+        .outgoing()
+        .filter(|r| r.kind() == &R::Imports)
+        .map(|r| r.to().key().to_string())
+        .collect();
+    for name in ["Shape", "Circle"] {
+        let wanted = format!("model rust . . src/`shapes.rs`/{name}#");
+        assert!(imported.contains(&wanted), "{imported:?}");
+    }
+    // Cyclomatic complexity of `len`: if + && = 2 decision points.
+    let len = m.by_key(&key("Point:len().")).unwrap();
+    assert_eq!(
+        len.props().get(model_core::BRANCHES_PROP),
+        Some(&model_core::Value::Int(2))
+    );
+}

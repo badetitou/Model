@@ -1,4 +1,4 @@
-//! `cargo run --release -p model-factory --example build -- <root> [--reindex never|if-missing|if-stale|always] [--index-command LANGUAGE=COMMAND ...] [--no-scip] [--no-cache] [--from-cache] [--fragment-cache <dir>] [--json <file>]`
+//! `cargo run --release -p model-factory --example build -- <root> [--reindex never|if-missing|if-stale|always] [--index-command LANGUAGE=COMMAND ...] [--index-dir <dir>] [--no-scip] [--no-cache] [--from-cache] [--fragment-cache <dir>] [--json <file>]`
 //!
 //! Builds the model of `<root>` and prints what it holds. Defaults to
 //! `--reindex never`: only existing `index.scip` files are used.
@@ -49,6 +49,9 @@ fn main() -> anyhow::Result<()> {
                     Some(args.next().context("--fragment-cache <dir>")?.into())
             }
             "--json" => json = Some(args.next().context("--json <file>")?.into()),
+            "--index-dir" => {
+                opts.index.output_dir = Some(args.next().context("--index-dir <dir>")?.into());
+            }
             "--index-command" => {
                 let spec = args.next().context("--index-command LANGUAGE=COMMAND")?;
                 opts.index

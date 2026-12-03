@@ -133,8 +133,22 @@ pub(crate) enum Desc {
     /// `L<line>C<col>:`, from the definition's position; for entities that
     /// have no name of their own (comments).
     Site,
+    /// `name:` like [`Desc::Meta`], numbered the same way, but a real
+    /// container: it parents what it holds and has a type's behaviour, except
+    /// that it is not a resolution target for its name (Rust `impl` blocks,
+    /// named after their type, which owns the type's own entity).
+    Impl,
     /// `name.`; repeated names are numbered (`x.`, `x+1.`).
     Term,
+}
+
+impl Desc {
+    /// A leaf-like variable (parameter, annotation, comment...) rather than
+    /// a definition of its own: hangs off the file, parents nothing, is not
+    /// resolved by name.
+    pub(crate) fn is_attached(self) -> bool {
+        !matches!(self, Desc::Archetype | Desc::Impl)
+    }
 }
 
 /// A fine kind a capture can name: `@definition.<name>`. Declared as data in
@@ -405,8 +419,7 @@ pub(crate) fn read(
         // Uses and props belong to a member, not to the parameters, locals,
         // annotations or comments inside it.
         (0..end).rev().find(|&i| {
-            defs[i].range.contains(p.0, p.1)
-                && !defs[i].fine.is_some_and(|f| f.desc != Desc::Archetype)
+            defs[i].range.contains(p.0, p.1) && !defs[i].fine.is_some_and(|f| f.desc.is_attached())
         })
     };
     let uses = uses
