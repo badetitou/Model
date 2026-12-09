@@ -7,6 +7,10 @@ pub const SCIP_JAVA_VERSION: &str = "0.14.2";
 pub const SCIP_TS_VERSION: &str = "0.6.2";
 pub const DEFAULT_NODE_HEAP_MB: u64 = 8192;
 
+/// Main class of the `scip-java` artifact: it declares none, so `cs launch`
+/// needs `-M` (otherwise `NoMainClassFound` and a silent fallback).
+const SCIP_JAVA_MAIN: &str = "org.scip_code.scip_java.ScipJava";
+
 pub struct Indexer {
     /// As `model-detect`'s `LanguageSpec::scip_indexer`.
     pub name: &'static str,
@@ -77,10 +81,22 @@ fn java_command(_: &Path, output: &str) -> Option<Command> {
         p.is_file().then_some(p)
     })?;
     let mut c = Command::new(cs);
-    c.arg("launch")
-        .arg(format!("org.scip-code:scip-java:{SCIP_JAVA_VERSION}"))
-        .args(["--", "index", "--output", output]);
+    c.args(cs_launch_args(SCIP_JAVA_VERSION, output));
     Some(c)
+}
+
+/// `cs launch` arguments when `scip-java` is not installed.
+fn cs_launch_args(version: &str, output: &str) -> Vec<String> {
+    vec![
+        "launch".into(),
+        format!("org.scip-code:scip-java:{version}"),
+        "-M".into(),
+        SCIP_JAVA_MAIN.into(),
+        "--".into(),
+        "index".into(),
+        "--output".into(),
+        output.into(),
+    ]
 }
 
 fn java_hint(root: &Path) -> Option<String> {
@@ -298,6 +314,15 @@ mod tests {
         let d = dir("gn", &["settings.gradle.kts"]);
         assert!(java_hint(&d).unwrap().contains("`gradle help`"));
         assert!(java_hint(&dir("none", &[])).is_none());
+    }
+
+    #[test]
+    fn cs_launch_names_the_main_class() {
+        let args = cs_launch_args(SCIP_JAVA_VERSION, "index.scip");
+        assert_eq!(args[0], "launch");
+        let main = args.iter().position(|a| a == "-M").expect("no -M");
+        assert_eq!(args[main + 1], SCIP_JAVA_MAIN);
+        assert_eq!(args[args.len() - 2..], ["--output", "index.scip"]);
     }
 
     #[test]
