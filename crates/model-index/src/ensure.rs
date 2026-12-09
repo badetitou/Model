@@ -194,7 +194,18 @@ pub fn ensure_index(
     if opts.reindex == Reindex::Never {
         return None;
     }
-    let (cmd, hint) = match custom {
+    if custom.is_none()
+        && indexer.space_free_path
+        && root.to_string_lossy().contains(char::is_whitespace)
+    {
+        warn(format!(
+            "{}: {} cannot index a project whose path contains whitespace; move it to a path without spaces (or index a copy); using tree-sitter only",
+            root.display(),
+            indexer.name
+        ));
+        return None;
+    }
+    let (mut cmd, hint) = match custom {
         Some(c) => (c.shell_command(root, output), Some(c.hint(root))),
         None => {
             let Some(cmd) = indexer.command(root, output) else {
@@ -211,6 +222,9 @@ pub fn ensure_index(
     if let Some(parent) = index.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    if let Some(w) = crate::indexers::sanitize_java_home(&mut cmd) {
+        warn(format!("{}: {w}", root.display()));
+    }
     match process::run(root, cmd, opts.timeout_secs, progress, hint.as_deref()) {
         Ok(()) if index.is_file() => Some((index, IndexSource::Indexed)),
         Ok(()) => {
@@ -221,13 +235,25 @@ pub fn ensure_index(
             None
         }
         Err(e) => {
+            // macOS ships bash 3.2; scip-java's generated `javac` wrapper
+            // expands an empty array under `set -u`, which bash < 4.4 rejects.
+            let bash = if ends_with_bash_bug(&e) {
+                "; scip-java's javac wrapper needs bash >= 4.4 (macOS ships 3.2): install one (e.g. `brew install bash`) and put it before /bin in PATH"
+            } else {
+                ""
+            };
             warn(format!(
-                "{}: {name} failed, using tree-sitter only: {e}",
+                "{}: {name} failed, using tree-sitter only: {e}{bash}",
                 root.display()
             ));
             None
         }
     }
+}
+
+/// The `unbound variable` failure of scip-java's `javac` wrapper on bash 3.2.
+fn ends_with_bash_bug(err: &str) -> bool {
+    err.contains("LAUNCHER_ARGS[@]: unbound variable")
 }
 
 #[cfg(test)]
@@ -244,6 +270,36 @@ mod tests {
             .unwrap()
             .set_modified(t)
             .unwrap();
+    }
+
+    #[test]
+    fn space_in_path_skips_the_java_indexer() {
+        let d = fresh("with space");
+        let indexer = crate::for_language("java").unwrap();
+        let mut warnings = Vec::new();
+        let got = ensure_index(
+            &d,
+            indexer,
+            &["java"],
+            "index.scip",
+            None,
+            &IndexOptions::default(),
+            &mut |w| warnings.push(w),
+            &mut |_, _| {},
+        );
+        assert!(got.is_none());
+        assert!(
+            warnings.iter().any(|w| w.contains("whitespace")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn bash_3_bug_is_recognised() {
+        assert!(ends_with_bash_bug(
+            "bin/javac: line 38: LAUNCHER_ARGS[@]: unbound variable"
+        ));
+        assert!(!ends_with_bash_bug("error: cannot find symbol"));
     }
 
     fn fresh(tag: &str) -> PathBuf {

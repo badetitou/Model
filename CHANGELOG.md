@@ -8,6 +8,17 @@
   (`0.12.0` for a release, `0.12.0-alpha` when the checkout is not exactly the
   matching `vX.Y.Z` tag). `model_abi_version` stays the ABI revision counter.
 
+### Fixed
+
+- `model-index`: `cs launch` now names scip-java's main class
+  (`-M org.scip_code.scip_java.ScipJava`); without it the fallback failed with
+  `NoMainClassFound` and every Java build silently fell back to tree-sitter.
+- `model-index`: a `JAVA_HOME` pointing at a removed JDK (a stale Homebrew
+  version) is dropped for the indexer, with a warning, instead of failing
+  Maven's wrapper. A project path containing whitespace skips scip-java (its
+  `javac` wrapper splits it) with an explicit warning, and the bash 3.2 failure
+  of that wrapper now carries a hint to install a newer bash.
+
 ## 0.12.0 — 2026-12-03
 
 - TypeScript tree-sitter frontend: fields, interface properties and
