@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `model-ffi`: `model_version` returns the library version as a `StrRef`
+  (`0.12.0` for a release, `0.12.0-alpha` when the checkout is not exactly the
+  matching `vX.Y.Z` tag). `model_abi_version` stays the ABI revision counter.
+
 ## 0.12.0 — 2026-12-03
 
 - TypeScript tree-sitter frontend: fields, interface properties and

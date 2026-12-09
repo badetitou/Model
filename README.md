@@ -284,7 +284,10 @@ built with `--features build`, the model is built in-process and no file is
 written). Both entry points also expose code metrics through
 `model_entity_metrics` / `model_entity_metrics_batch`, so importers can fill
 `numberOfLinesOfCode` and `cyclomaticComplexity` without re-reading the
-sources.
+sources. `model_abi_version` is the ABI revision (`1`, bumped only on an
+incompatible change); `model_version` returns the library version as a `StrRef`
+(`0.12.0` for a release, `0.12.0-alpha` when built from a checkout that is not
+exactly the release tag).
 
 ```bash
 cargo build --release -p model-ffi --features build

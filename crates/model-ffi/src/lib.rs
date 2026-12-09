@@ -29,6 +29,11 @@
 //! than relations (CSR); kinds, languages and relation kinds have their own
 //! counts. Provenance codes: 0 tree-sitter, 1 SCIP, 2 frontend, 3 derived.
 //!
+//! `model_abi_version` is the revision of this C ABI (`1`): it only changes
+//! with an incompatible change. `model_version` reports the library version
+//! as a `StrRef`, `0.12.0` for a release and `0.12.0-alpha` for a build that
+//! is not exactly the release tag.
+//!
 //! The entities of a handle are in id order, so an entity id is its row.
 //!
 //! # Safety
@@ -107,10 +112,25 @@ unsafe fn handle<'a>(h: *const Handle) -> Option<&'a Handle> {
     unsafe { h.as_ref() }
 }
 
-/// Version of the C ABI.
+/// Version of the C ABI: bumped on any incompatible change, and unrelated to
+/// the crate version (see [`model_version`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn model_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// Version of this library, as a UTF-8 string borrowed from static memory
+/// (valid forever): `0.12.0` for a release, `0.12.0-alpha` when built from a
+/// checkout that is not exactly the matching `vX.Y.Z` tag.
+pub fn version() -> &'static str {
+    env!("MODEL_FFI_VERSION")
+}
+
+/// Version of this library as a `StrRef` (`0.12.0`, or `0.12.0-alpha` for a
+/// build that is not a release). The ABI revision is `model_abi_version`.
+#[unsafe(no_mangle)]
+pub extern "C" fn model_version() -> StrRef {
+    StrRef::of(version())
 }
 
 /// Opens a model JSON file. Returns null on error (see `model_last_error`).
@@ -734,6 +754,20 @@ mod tests {
                 model_build(missing.as_ptr(), 0, 0, std::ptr::null(), std::ptr::null()).is_null()
             );
         }
+    }
+
+    #[test]
+    fn version_is_the_crate_version_or_its_alpha() {
+        let v = version();
+        let base = env!("CARGO_PKG_VERSION");
+        assert!(
+            v == base || v.strip_suffix("-alpha") == Some(base),
+            "unexpected version {v}"
+        );
+        let s = model_version();
+        assert_eq!(s.ptr, v.as_ptr());
+        assert_eq!(s.len as usize, v.len());
+        assert!(!s.ptr.is_null());
     }
 
     #[cfg(not(feature = "build"))]
