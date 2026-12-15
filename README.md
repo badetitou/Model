@@ -212,7 +212,7 @@ any origin. Without it, no CORS header is sent.
 
 ```toml
 [dependencies]
-model-factory = "0.12.0"
+model-factory = "0.13.0"
 ```
 
 ```rust
@@ -289,7 +289,7 @@ open handles (`model.diff/1`, `model.refactor/1`, freed with `model_string_free`
 `model_diff_json_with` takes `limit` and labels); `model_apply_json` applies the steps of a refactoring
 report to a handle and returns a new handle. `model_abi_version` is the ABI revision (`1`, bumped only on an
 incompatible change); `model_version` returns the library version as a `StrRef`
-(`0.12.0` for a release, `0.12.0-alpha` when built from a checkout that is not
+(`0.13.0` for a release, `0.13.0-alpha` when built from a checkout that is not
 exactly the release tag).
 
 ```bash
@@ -476,7 +476,7 @@ object type, a list root and a by-key lookup (`records`, `parameters`,
 
 | Document | For |
 |---|---|
-| [Usage guide](docs/usage.md) | the APIs of the 0.12.0 release, with a "which document for what" table |
+| [Usage guide](docs/usage.md) | the APIs of the 0.13.0 release, with a "which document for what" table |
 | [Crate dependencies](docs/dependencies.md) | which `model-*` crate depends on which, with optional/dev edges |
 | [Examples](docs/examples.md) | ten end-to-end scenarios on a bundled sample project (scenario j's output omitted) |
 | [On-demand import](docs/on-demand.md) | demand-driven layers, scopes, caching |
