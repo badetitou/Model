@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-15
+
+### Added
+
+- `model-factory`: `IncrementalBuild::model_with_overrides` builds the model
+  with some files replaced or absent (the base of a patch without a checkout),
+  parsing only those files and leaving the build untouched; `Overridden`,
+  `OverrideReport` (stale SCIP documents are dropped, tree-sitter takes over).
+
+### Changed
+
+- `model-scip`: `ScipIndex::documents` is `Vec<Arc<ScipDocument>>` (was
+  `Vec<ScipDocument>`), so a trimmed index shares its documents.
+
 ## 0.13.0 — 2026-12-15
 
 ### Added

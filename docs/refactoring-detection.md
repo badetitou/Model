@@ -1082,12 +1082,15 @@ annotations with `foldReason: rename|move|deletion|format` and a
 
 Proposal for the other side (fluid ADRs, not this repository):
 
-1. **Base model without a checkout**: compose it from the head's fragments with
-   the changed files swapped for their base content (`git show base:path`)
-   through `FragmentSet::insert/remove` **[verified API, `model-treesitter`
-   `lib.rs:224-252`]**. Only changed files are parsed; SCIP stays off. This
-   needs a small `model-factory` entry point taking `(path, bytes)` overrides
-   (the fragment set is internal to `IncrementalBuild` today).
+1. **Base model without a checkout** (implemented):
+   `IncrementalBuild::model_with_overrides(&[(path, Option<bytes>)], progress)`
+   composes the base model from the head's retained fragments and enricher
+   facts with the changed files swapped for their base content
+   (`git show base:path`; `None` = absent in the base). Only those files are
+   parsed, with the build's options; the build's own state is untouched. SCIP
+   documents of overridden files are dropped as stale (tree-sitter facts take
+   over, reported in `OverrideReport::scip_dropped`); other documents are kept
+   and no indexer runs. Pharo overrides are not applied (`unsupported`).
 2. **New ADR "refactoring-aware review"** (after ADR-0066): a built-in
    annotation producer `refactorings` that emits
    - `fold` with `foldReason: rename|move` only for hunks entirely inside

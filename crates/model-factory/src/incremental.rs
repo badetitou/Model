@@ -2,6 +2,7 @@
 //! cross-file resolution run globally whenever an input changes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -43,6 +44,29 @@ pub struct Update {
     /// False on the no-op fast path: the existing model was kept untouched.
     pub rebuilt: bool,
     pub elapsed: Duration,
+}
+
+/// A model built with some files overridden, see
+/// [`IncrementalBuild::model_with_overrides`].
+pub struct Overridden {
+    pub model: Model,
+    pub report: OverrideReport,
+}
+
+/// What an override build did; every list is sorted, paths relative to the root.
+#[derive(Debug, Clone, Default)]
+pub struct OverrideReport {
+    /// Overridden files given content (parsed again, never taken from retained facts).
+    pub reparsed: Vec<String>,
+    /// Overridden files given as absent.
+    pub removed: Vec<String>,
+    /// Overridden files whose SCIP document was dropped as stale: their
+    /// facts are tree-sitter's.
+    pub scip_dropped: Vec<String>,
+    /// Overrides no frontend can apply (Pharo `.st` files, read from disk).
+    pub unsupported: Vec<String>,
+    pub fragments: treesitter::LoadStats,
+    pub warnings: Vec<String>,
 }
 
 type Snapshot = BTreeMap<String, String>;
@@ -164,6 +188,119 @@ impl IncrementalBuild {
         self.apply(current, started, progress)
     }
 
+    /// The model this build would have if some files had other content or did
+    /// not exist, without touching the checkout or this build's own state
+    /// (the base of a change given only its patch: override the files the patch
+    /// touches with their pre-image). `overrides` are paths relative to the
+    /// root; `None` = the file is absent, `Some(bytes)` = its content (a file
+    /// that does not exist on disk is added). A later entry for the same path
+    /// wins. Only overridden files are parsed, with this build's options; every
+    /// other file's retained fragments and enricher facts are reused.
+    ///
+    /// SCIP: documents of overridden files are stale, so they are dropped from
+    /// the retained indexes (others are kept as they are, never reindexed) and
+    /// the file falls back to tree-sitter entities, with relations by name
+    /// resolved among the overridden files only; [`OverrideReport::scip_dropped`]
+    /// lists them. Rust files under a rust-analyzer index fall back to the
+    /// tree-sitter frontend too, so their keys differ from the index's.
+    /// Pharo (`.st`) overrides are not applied, see [`OverrideReport::unsupported`].
+    /// Detection is the checkout's: an override cannot introduce a language.
+    pub fn model_with_overrides(
+        &self,
+        overrides: &[(PathBuf, Option<Vec<u8>>)],
+        progress: &dyn Fn(Progress),
+    ) -> crate::Result<Overridden> {
+        let mut overlay = Overlay::new();
+        for (path, content) in overrides {
+            let mut parts = Vec::new();
+            for c in path.components() {
+                match c {
+                    std::path::Component::Normal(n) => parts.push(n.to_string_lossy()),
+                    std::path::Component::CurDir => {}
+                    _ => {
+                        return Err(crate::Error::InvalidPath { path: path.clone() });
+                    }
+                }
+            }
+            if parts.is_empty() {
+                return Err(crate::Error::InvalidPath { path: path.clone() });
+            }
+            overlay.insert(parts.join("/"), content.clone());
+        }
+        let mut state = self.state.clone();
+        state.disk = None;
+        state.used.clear();
+        state.used_indexes.clear();
+        state.enrichments = treesitter::LoadStats::default();
+        state.refresh_indexes = false;
+        for (path, content) in &overlay {
+            match content {
+                Some(bytes) if self.is_head_content(path, bytes) => {
+                    // Same bytes as the head: its retained facts apply as they are.
+                }
+                Some(bytes) => {
+                    // Deterministic (fixed-key hasher): only compared for equality.
+                    let mut h = std::hash::DefaultHasher::new();
+                    h.write(bytes);
+                    state
+                        .inputs
+                        .insert(path.clone(), format!("override:{:016x}", h.finish()));
+                }
+                None => {
+                    state.inputs.remove(path);
+                }
+            }
+        }
+        let report_files = |some: bool| -> Vec<String> {
+            overlay
+                .iter()
+                .filter(|(_, c)| c.is_some() == some)
+                .map(|(p, _)| p.clone())
+                .collect()
+        };
+        let removed = report_files(false);
+        let supplied = report_files(true);
+        state.overlay = overlay;
+        // Never run an indexer for a what-if model: reuse what is on disk.
+        let mut opts = self.opts.clone();
+        opts.index.reindex = index::Reindex::Never;
+        let build = build_inner(&self.root, &opts, progress, Some(&mut state))?;
+        // What a frontend really read: Pharo files come from disk, and a Rust
+        // file under a rust-analyzer index needs the `rust` grammar.
+        let reparsed: Vec<String> = supplied
+            .iter()
+            .filter(|p| state.overlay_parsed.contains(*p))
+            .cloned()
+            .collect();
+        let unsupported: Vec<String> = supplied
+            .iter()
+            .filter(|p| p.ends_with(".st") || (p.ends_with(".rs") && !reparsed.contains(p)))
+            .cloned()
+            .collect();
+        Ok(Overridden {
+            report: OverrideReport {
+                reparsed,
+                removed,
+                scip_dropped: state.overlay_dropped.iter().cloned().collect(),
+                unsupported,
+                fragments: build.fragments,
+                warnings: build.warnings,
+            },
+            model: build.model,
+        })
+    }
+
+    /// Whether `bytes` are what the head build read for `path`: equal to the
+    /// file on disk, which still has the head's blob id.
+    fn is_head_content(&self, path: &str, bytes: &[u8]) -> bool {
+        let Some(head) = self.state.inputs.get(path) else {
+            return false;
+        };
+        std::fs::read(self.root.join(path)).is_ok_and(|disk| disk == bytes)
+            && index::blob_ids(&self.root, &[path.to_string()])
+                .is_ok_and(|ids| ids.first() == Some(head))
+    }
+
     fn apply(
         &mut self,
         current: Scan,
@@ -231,13 +368,92 @@ pub(crate) struct BuildState {
     typescript: BTreeMap<String, (String, Arc<lang_typescript::Prepared>)>,
     rust: BTreeMap<String, (String, Arc<lang_rust::Prepared>)>,
     used: BTreeSet<String>,
+    /// Files whose content is supplied by the caller (`None` = absent); only
+    /// set on the throwaway clone of [`IncrementalBuild::model_with_overrides`].
+    pub(crate) overlay: Overlay,
+    /// Overridden files whose SCIP documents were dropped (stale facts).
+    pub(crate) overlay_dropped: BTreeSet<String>,
+    /// Overridden files a frontend read (parsed or taken from retained facts).
+    overlay_parsed: BTreeSet<String>,
     used_indexes: BTreeSet<PathBuf>,
     enrichments: treesitter::LoadStats,
     pub(crate) refresh_indexes: bool,
     disk: Option<FragmentCache>,
 }
 
+/// Replacement content by path relative to the root; `None` = file absent.
+pub(crate) type Overlay = BTreeMap<String, Option<Vec<u8>>>;
+
+fn read_source(overlay: &Overlay, root: &Path, path: &str) -> anyhow::Result<Vec<u8>> {
+    match overlay.get(path) {
+        Some(Some(bytes)) => Ok(bytes.clone()),
+        Some(None) => bail!(crate::Error::InputChanged {
+            what: format!("overridden source {path} is absent")
+        }),
+        None => std::fs::read(root.join(path)).with_context(|| format!("reading {path}")),
+    }
+}
+
 impl BuildState {
+    /// Source files as listed on disk, with the overrides applied: absent
+    /// ones dropped, supplied ones added (a grammar decides later whether it
+    /// reads them). Sorted and deduplicated.
+    pub(crate) fn overlay_listing(&self, mut listed: Vec<String>) -> Vec<String> {
+        if self.overlay.is_empty() {
+            return listed;
+        }
+        listed.retain(|p| !matches!(self.overlay.get(p), Some(None)));
+        listed.extend(
+            self.overlay
+                .iter()
+                .filter(|(_, c)| c.is_some())
+                .map(|(p, _)| p.clone()),
+        );
+        listed.sort();
+        listed.dedup();
+        listed
+    }
+
+    pub(crate) fn has_overrides(&self) -> bool {
+        !self.overlay.is_empty()
+    }
+
+    pub(crate) fn supplied_paths(&self) -> BTreeSet<String> {
+        self.overlay
+            .iter()
+            .filter(|(_, c)| c.is_some())
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// Whether the caller supplied content for `path` (absent files are not listed).
+    pub(crate) fn overrides(&self, path: &str) -> bool {
+        matches!(self.overlay.get(path), Some(Some(_)))
+    }
+
+    /// `index` without the documents of overridden files, which describe
+    /// content that is no longer there.
+    pub(crate) fn drop_stale_documents(
+        &mut self,
+        index: Arc<scip::ScipIndex>,
+    ) -> Arc<scip::ScipIndex> {
+        let stale = |p: &str| self.overlay.contains_key(p);
+        if !index.documents.iter().any(|d| stale(&d.relative_path)) {
+            return index;
+        }
+        let mut trimmed = (*index).clone();
+        let mut dropped = Vec::new();
+        trimmed.documents.retain(|d| {
+            let s = stale(&d.relative_path);
+            if s {
+                dropped.push(d.relative_path.clone());
+            }
+            !s
+        });
+        self.overlay_dropped.extend(dropped);
+        Arc::new(trimmed)
+    }
+
     pub(crate) fn requires_index(&self, path: &Path) -> bool {
         self.indexes.contains_key(path)
     }
@@ -259,6 +475,7 @@ impl BuildState {
                 &mut self.java,
                 &self.inputs,
                 &mut self.enrichments,
+                &self.overlay,
                 root,
                 path,
                 |path, src| {
@@ -282,14 +499,17 @@ impl BuildState {
         scope: Option<&[String]>,
     ) -> anyhow::Result<lang_python::PythonStats> {
         let mut prepared = Vec::new();
-        for path in lang_python::source_files(root)?
+        let listed = self.overlay_listing(lang_python::source_files(root)?);
+        for path in listed
             .iter()
+            .filter(|p| p.ends_with(".py"))
             .filter(|p| crate::in_scope(scope, p))
         {
             prepared.push(prepare(
                 &mut self.python,
                 &self.inputs,
                 &mut self.enrichments,
+                &self.overlay,
                 root,
                 path,
                 |p, src| Ok(lang_python::prepare_source(p, src)),
@@ -312,6 +532,7 @@ impl BuildState {
                 &mut self.typescript,
                 &self.inputs,
                 &mut self.enrichments,
+                &self.overlay,
                 root,
                 &path,
                 |p, src| lang_typescript::prepare_source(p, src).map_err(anyhow::Error::msg),
@@ -341,6 +562,7 @@ impl BuildState {
                     &mut self.rust,
                     &self.inputs,
                     &mut self.enrichments,
+                    &self.overlay,
                     root,
                     path,
                     |_, src| Ok(lang_rust::prepare_source(src)),
@@ -400,8 +622,7 @@ impl BuildState {
                         stats.reused += 1;
                         Arc::new(f)
                     } else {
-                        let src = std::fs::read(root.join(path))
-                            .with_context(|| format!("reading {path}"))?;
+                        let src = read_source(&self.overlay, root, path)?;
                         let f = extractor
                             .fragment(path, &src)?
                             .with_context(|| format!("no grammar for {path}"))?;
@@ -420,6 +641,9 @@ impl BuildState {
                 }
             };
             self.used.insert(path.clone());
+            if self.overrides(path) {
+                self.overlay_parsed.insert(path.clone());
+            }
             selected.push(fragment);
         }
         Ok((
@@ -481,6 +705,7 @@ fn prepare<T>(
     cache: &mut BTreeMap<String, (String, Arc<T>)>,
     inputs: &Snapshot,
     stats: &mut treesitter::LoadStats,
+    overlay: &Overlay,
     root: &Path,
     path: &str,
     parse: impl FnOnce(&str, &str) -> anyhow::Result<T>,
@@ -494,7 +719,7 @@ fn prepare<T>(
         stats.reused += 1;
         return Ok(facts.clone());
     }
-    let bytes = std::fs::read(root.join(path)).with_context(|| format!("reading {path}"))?;
+    let bytes = read_source(overlay, root, path)?;
     let source = String::from_utf8_lossy(&bytes);
     let facts = Arc::new(parse(path, &source)?);
     cache.insert(path.into(), (id.clone(), facts.clone()));

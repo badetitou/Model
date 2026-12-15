@@ -1,6 +1,6 @@
 # Usage guide
 
-The reference for the APIs and the servers of the 0.13.0 release: what each
+The reference for the APIs and the servers of the 0.14.0 release: what each
 layer gives you, how to call it, and its limits. For worked scenarios with
 output you can reproduce, see [examples.md](examples.md).
 
@@ -491,6 +491,12 @@ let model = live.model();
 # anyhow::Ok(())
 ```
 
+- `live.model_with_overrides(&[(path, Some(bytes) | None)], &|_| {})` returns
+  the model the build would have with those files replaced (or absent), e.g.
+  the base of a patch without checking it out. Only overridden files are
+  parsed, the build is not modified; SCIP documents of overridden files are
+  dropped (tree-sitter facts instead, listed in `report.scip_dropped`) and no
+  indexer runs.
 - The initial build retains compiled queries, per-file tree-sitter fragments,
   parsed Java/Python/TypeScript enrichment facts, and decoded SCIP indexes.
   Keep this object alive; a saved frozen `Model` alone does not hold those inputs.

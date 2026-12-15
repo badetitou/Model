@@ -78,7 +78,7 @@ impl Ix {
                 }),
             }
         }
-        self.0.documents.push(d);
+        self.0.documents.push(std::sync::Arc::new(d));
         self
     }
 
