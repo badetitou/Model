@@ -217,3 +217,19 @@ fn real_index_when_provided() {
     assert!(stats.impls > 0, "{stats:?}");
     assert!(stats.link.created > 0);
 }
+
+#[test]
+fn impl_blocks_are_fingerprinted_from_their_methods() {
+    let src = "fn x() { 1 }\n".repeat(40);
+    let (mut b, _) = build(&index());
+    assert!(crate::fingerprint_with(&mut b, &index(), &|_| Some(src.clone())) > 0);
+    let m = b.build();
+    let imp = m.by_key(&sym("impl#[Point]")).unwrap();
+    assert!(imp.props().contains_key("src.fp"));
+    assert!(
+        m.by_key(&sym("Point#"))
+            .unwrap()
+            .props()
+            .contains_key("src.fp")
+    );
+}

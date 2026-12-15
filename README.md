@@ -15,7 +15,7 @@ that every analysis and plugin can share — whatever the language.
 <p align="center">
   <a href="https://github.com/badetitou/Model/actions/workflows/ci.yml"><img src="https://github.com/badetitou/Model/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/model-factory"><img src="https://img.shields.io/crates/v/model-factory.svg?style=flat-square" alt="crates.io"></a>
-  <a href="https://github.com/badetitou/Model/tree/main/crates"><img src="https://img.shields.io/badge/crates-20-6EE7B7?style=flat-square" alt="20 crates"></a>
+  <a href="https://github.com/badetitou/Model/tree/main/crates"><img src="https://img.shields.io/badge/crates-25-6EE7B7?style=flat-square" alt="25 crates"></a>
   <a href="https://github.com/badetitou/Model/blob/main/rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.100%2B-A78BFA?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.100+"></a>
   <a href="https://github.com/badetitou/Model/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B1020?style=flat-square" alt="MIT license"></a>
 </p>
@@ -212,7 +212,7 @@ any origin. Without it, no CORS header is sent.
 
 ```toml
 [dependencies]
-model-factory = "0.12.0"
+model-factory = "0.13.0"
 ```
 
 ```rust
@@ -284,9 +284,12 @@ built with `--features build`, the model is built in-process and no file is
 written). Both entry points also expose code metrics through
 `model_entity_metrics` / `model_entity_metrics_batch`, so importers can fill
 `numberOfLinesOfCode` and `cyclomaticComplexity` without re-reading the
-sources. `model_abi_version` is the ABI revision (`1`, bumped only on an
+sources. With `--features diff`, `model_diff_json` and `model_refactorings_json` compare two
+open handles (`model.diff/1`, `model.refactor/1`, freed with `model_string_free`;
+`model_diff_json_with` takes `limit` and labels); `model_apply_json` applies the steps of a refactoring
+report to a handle and returns a new handle. `model_abi_version` is the ABI revision (`1`, bumped only on an
 incompatible change); `model_version` returns the library version as a `StrRef`
-(`0.12.0` for a release, `0.12.0-alpha` when built from a checkout that is not
+(`0.13.0` for a release, `0.13.0-alpha` when built from a checkout that is not
 exactly the release tag).
 
 ```bash
@@ -364,7 +367,12 @@ edges, and a "which crate do I need?" table).
 | [`model-lang-rust`](https://github.com/badetitou/Model/tree/main/crates/model-lang-rust) | rust-analyzer SCIP frontend: `impl` blocks, overrides, Rust kinds |
 | [`model-analysis`](https://github.com/badetitou/Model/tree/main/crates/model-analysis) | `Analysis` trait: structural and code metrics (LOC, cyclomatic complexity), degrees, cycles, unused, quotient, impact, derived relations |
 | [`model-factory`](https://github.com/badetitou/Model/tree/main/crates/model-factory) | facade: detect → index → extract → link; `model_factory::analysis` re-export |
-| [`model-cli`](https://github.com/badetitou/Model/tree/main/crates/model-cli) | `model detect`, `build`, `query`, `context`, `impact`, `analysis` (JSON, agents) — [docs](docs/cli.md) |
+| [`model-cli`](https://github.com/badetitou/Model/tree/main/crates/model-cli) | `model detect`, `build`, `query`, `context`, `impact`, `analysis`, `diff`, `refactorings`, `apply` (JSON, agents) — [docs](docs/cli.md) |
+| [`model-diff`](https://github.com/badetitou/Model/tree/main/crates/model-diff) | two models → matching and delta (`model.diff/1`); wasm-ready |
+| [`model-refactor-ops`](https://github.com/badetitou/Model/tree/main/crates/model-refactor-ops) | refactoring operator catalogue, profiles, builtin operators |
+| [`model-refactor`](https://github.com/badetitou/Model/tree/main/crates/model-refactor) | refactoring detection between two models (`model.refactor/1`), what-if application |
+| [`model-mcp`](https://github.com/badetitou/Model/tree/main/crates/model-mcp) | MCP server keeping a model in memory (not released to crates.io yet) |
+| [`model-wasm`](https://github.com/badetitou/Model/tree/main/crates/model-wasm) | in-browser build + GraphQL, `diff` / `refactorings` of two file sets (not published) |
 | [`model-session`](https://github.com/badetitou/Model/tree/main/crates/model-session) | demand-driven import: `require(scope, traits)` runs only the layers needed |
 | [`model-fm3`](https://github.com/badetitou/Model/tree/main/crates/model-fm3) | reads Moose FM3 metamodels exported as JSON |
 | [`model-traits`](https://github.com/badetitou/Model/tree/main/crates/model-traits) | traits as data, generated from the FamixJava FM3; `has_trait` / `of_trait` |
@@ -468,7 +476,7 @@ object type, a list root and a by-key lookup (`records`, `parameters`,
 
 | Document | For |
 |---|---|
-| [Usage guide](docs/usage.md) | the APIs of the 0.12.0 release, with a "which document for what" table |
+| [Usage guide](docs/usage.md) | the APIs of the 0.13.0 release, with a "which document for what" table |
 | [Crate dependencies](docs/dependencies.md) | which `model-*` crate depends on which, with optional/dev edges |
 | [Examples](docs/examples.md) | ten end-to-end scenarios on a bundled sample project (scenario j's output omitted) |
 | [On-demand import](docs/on-demand.md) | demand-driven layers, scopes, caching |

@@ -1,0 +1,24 @@
+{
+  "language": "java",
+  "version": 1,
+  "keys": {
+    "ordinal": true,
+    "ignore_package": true,
+    "ignore_kinds": ["comment", "annotation"]
+  },
+  "roles": {
+    "member_container": [],
+    "type": ["record", "annotation_type"],
+    "parameter": ["parameter"],
+    "local": ["local_variable"],
+    "annotation": ["annotation"]
+  },
+  "signature": { "source": "parameters" },
+  "props": {
+    "annotations": "annotations",
+    "modifiers": null,
+    "move_props": []
+  },
+  "reflective": { "rename": false, "move-type": false, "move-namespace": false, "move-file": false },
+  "operators": {}
+}

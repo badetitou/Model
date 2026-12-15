@@ -28,3 +28,6 @@ tokio.workspace = true
 schemars = { version = "1", features = ["derive"] }
 # Official MCP SDK: server, `#[tool]` macros, JSON schemas and stdio transport.
 rmcp = { version = "3.11.0", features = ["server", "macros", "schemars", "transport-io"] }
+
+[dev-dependencies]
+model-treesitter.workspace = true

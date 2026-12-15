@@ -1079,3 +1079,204 @@ fn rust_entities_keys_and_relations() {
         Some(&model_core::Value::Int(2))
     );
 }
+
+// ---- body fingerprints ----
+
+fn fp_model(path: &str, src: &str, on: bool) -> Model {
+    let opts = ExtractOptions {
+        fingerprints: on,
+        ..ExtractOptions::default()
+    };
+    let mut b = ModelBuilder::new();
+    extract_sources(&mut b, &[(path, src)], &opts).unwrap();
+    b.build()
+}
+
+const FP_KEYS: [&str; 4] = [
+    model_core::FINGERPRINT_PROP,
+    model_core::FINGERPRINT_NORM_PROP,
+    model_core::SIMHASH_PROP,
+    model_core::TOKENS_PROP,
+];
+
+/// The four `src.*` values of the entity `name` (`None` = prop missing).
+fn fp_of(m: &Model, name: &str) -> Option<[i64; 4]> {
+    let e = m.entities().find(|e| e.name() == name)?;
+    let mut out = [0; 4];
+    for (o, k) in out.iter_mut().zip(FP_KEYS) {
+        match e.props().get(k) {
+            Some(Value::Int(v)) => *o = *v,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Per language: path, template (`@M@` method name, `@V@` local, `@C@` room
+/// for a comment), comment text, and the source with the tail of `calc`
+/// extracted into `finish`.
+const FP_CASES: [(&str, &str, &str, &str); 4] = [
+    (
+        "A.java",
+        "class A {\n  int @M@(int x) {\n    @C@int @V@ = x + 1;\n    @V@ = @V@ * 2;\n    if (@V@ > 10) { @V@ = @V@ - 3; }\n    return @V@ + helper(x);\n  }\n  int helper(int y) { return y; }\n}\n",
+        "// note\n    /* more */ ",
+        "class A {\n  int calc(int x) {\n    int total = x + 1;\n    total = total * 2;\n    return finish(total, x);\n  }\n  int finish(int total, int x) {\n    if (total > 10) { total = total - 3; }\n    return total + helper(x);\n  }\n  int helper(int y) { return y; }\n}\n",
+    ),
+    (
+        "a.ts",
+        "class A {\n  @M@(x: number): number {\n    @C@let @V@ = x + 1;\n    @V@ = @V@ * 2;\n    if (@V@ > 10) { @V@ = @V@ - 3; }\n    return @V@ + this.helper(x);\n  }\n  helper(y: number): number { return y; }\n}\n",
+        "// note\n    /* more */ ",
+        "class A {\n  calc(x: number): number {\n    let total = x + 1;\n    total = total * 2;\n    return this.finish(total, x);\n  }\n  finish(total: number, x: number): number {\n    if (total > 10) { total = total - 3; }\n    return total + this.helper(x);\n  }\n  helper(y: number): number { return y; }\n}\n",
+    ),
+    (
+        "a.py",
+        "class A:\n    def @M@(self, x):\n        @C@@V@ = x + 1\n        @V@ = @V@ * 2\n        if @V@ > 10:\n            @V@ = @V@ - 3\n        return @V@ + self.helper(x)\n\n    def helper(self, y):\n        return y\n",
+        "# note\n        ",
+        "class A:\n    def calc(self, x):\n        total = x + 1\n        total = total * 2\n        return self.finish(total, x)\n\n    def finish(self, total, x):\n        if total > 10:\n            total = total - 3\n        return total + self.helper(x)\n\n    def helper(self, y):\n        return y\n",
+    ),
+    (
+        "a.rs",
+        "struct A;\nimpl A {\n    fn @M@(&self, x: i32) -> i32 {\n        @C@let mut @V@ = x + 1;\n        @V@ = @V@ * 2;\n        if @V@ > 10 { @V@ = @V@ - 3; }\n        @V@ + self.helper(x)\n    }\n    fn helper(&self, y: i32) -> i32 { y }\n}\n",
+        "// note\n        /* more */ ",
+        "struct A;\nimpl A {\n    fn calc(&self, x: i32) -> i32 {\n        let mut total = x + 1;\n        total = total * 2;\n        self.finish(total, x)\n    }\n    fn finish(&self, total: i32, x: i32) -> i32 {\n        let mut total = total;\n        if total > 10 { total = total - 3; }\n        total + self.helper(x)\n    }\n    fn helper(&self, y: i32) -> i32 { y }\n}\n",
+    ),
+];
+
+fn fp_render(tpl: &str, method: &str, var: &str, comment: &str) -> String {
+    tpl.replace("@M@", method)
+        .replace("@V@", var)
+        .replace("@C@", comment)
+}
+
+#[test]
+fn fingerprints_are_off_by_default() {
+    assert!(!ExtractOptions::default().fingerprints);
+    for (path, tpl, _, _) in FP_CASES {
+        let src = fp_render(tpl, "calc", "total", "");
+        let m = fp_model(path, &src, false);
+        assert!(
+            m.entities()
+                .all(|e| FP_KEYS.iter().all(|k| !e.props().contains_key(*k))),
+            "{path}"
+        );
+        // The same model as before the option existed.
+        let mut b = ModelBuilder::new();
+        extract_sources(&mut b, &[(path, &src)], &ExtractOptions::default()).unwrap();
+        assert_eq!(b.build().entities().count(), m.entities().count());
+    }
+}
+
+#[test]
+fn fingerprints_on_methods_and_types() {
+    for (path, tpl, _, _) in FP_CASES {
+        let m = fp_model(path, &fp_render(tpl, "calc", "total", ""), true);
+        for name in ["calc", "helper", "A"] {
+            let fp = fp_of(&m, name).unwrap_or_else(|| panic!("{path}: no fingerprint on {name}"));
+            assert!(fp[3] > 0, "{path} {name}");
+        }
+        // The type spans its methods (Rust's `A` is the empty struct; its
+        // `impl` block is the container).
+        if !path.ends_with(".rs") {
+            assert!(fp_of(&m, "A").unwrap()[3] > fp_of(&m, "calc").unwrap()[3]);
+        }
+    }
+}
+
+#[test]
+fn renaming_a_method_keeps_its_fingerprints() {
+    for (path, tpl, _, _) in FP_CASES {
+        let a = fp_model(path, &fp_render(tpl, "calc", "total", ""), true);
+        let b = fp_model(path, &fp_render(tpl, "compute", "total", ""), true);
+        assert_eq!(fp_of(&a, "calc"), fp_of(&b, "compute"), "{path}");
+        assert!(fp_of(&a, "calc").is_some());
+    }
+}
+
+#[test]
+fn renaming_a_local_keeps_only_the_normalised_fingerprint() {
+    for (path, tpl, _, _) in FP_CASES {
+        let a = fp_of(
+            &fp_model(path, &fp_render(tpl, "calc", "total", ""), true),
+            "calc",
+        )
+        .unwrap();
+        let b = fp_of(
+            &fp_model(path, &fp_render(tpl, "calc", "sum", ""), true),
+            "calc",
+        )
+        .unwrap();
+        assert_ne!(a[0], b[0], "{path}: fp");
+        assert_eq!(a[1], b[1], "{path}: fpn");
+        assert_eq!(a[3], b[3], "{path}: tokens");
+    }
+}
+
+#[test]
+fn comments_change_no_fingerprint() {
+    for (path, tpl, comment, _) in FP_CASES {
+        let a = fp_model(path, &fp_render(tpl, "calc", "total", ""), true);
+        let b = fp_model(path, &fp_render(tpl, "calc", "total", comment), true);
+        for name in ["calc", "A"] {
+            assert_eq!(fp_of(&a, name), fp_of(&b, name), "{path} {name}");
+        }
+    }
+}
+
+#[test]
+fn an_extracted_method_is_smaller_and_close_in_simhash() {
+    for (path, tpl, _, extracted) in FP_CASES {
+        let old = fp_model(path, &fp_render(tpl, "calc", "total", ""), true);
+        let new = fp_model(path, extracted, true);
+        let (old_calc, new_calc, finish) = (
+            fp_of(&old, "calc").unwrap(),
+            fp_of(&new, "calc").unwrap(),
+            fp_of(&new, "finish").unwrap(),
+        );
+        assert!(finish[3] < old_calc[3], "{path}");
+        assert!(new_calc[3] < old_calc[3], "{path}");
+        let dist = |a: i64, b: i64| (a ^ b).count_ones();
+        assert!(dist(old_calc[2], new_calc[2]) < 32, "{path}");
+    }
+}
+
+#[test]
+fn fingerprints_change_the_cache_tag_and_are_kept_in_fragments() {
+    let tag = |on: bool| {
+        Extractor::new(&ExtractOptions {
+            fingerprints: on,
+            ..ExtractOptions::default()
+        })
+        .unwrap()
+        .tag("A.java")
+        .unwrap()
+    };
+    assert_ne!(tag(false), tag(true));
+    let ex = |on: bool| {
+        Extractor::new(&ExtractOptions {
+            fingerprints: on,
+            ..ExtractOptions::default()
+        })
+        .unwrap()
+    };
+    let src = fp_render(FP_CASES[0].1, "calc", "total", "");
+    let frag = ex(true)
+        .fragment("A.java", src.as_bytes())
+        .unwrap()
+        .unwrap();
+    // A fragment round-trips through serde with its fingerprints.
+    let back: Fragment = serde_json::from_str(&serde_json::to_string(&frag).unwrap()).unwrap();
+    assert_eq!(back, frag);
+    let mut b = ModelBuilder::new();
+    FragmentSet::from_iter([back]).compose(&mut b, true);
+    assert!(fp_of(&b.build(), "calc").is_some());
+    // Without fingerprints the fragment serialises without the field.
+    let plain = ex(false)
+        .fragment("A.java", src.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("fingerprints")
+    );
+}

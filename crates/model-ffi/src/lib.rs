@@ -45,6 +45,8 @@
 #[cfg(feature = "build")]
 mod building;
 mod columns;
+#[cfg(feature = "diff")]
+mod comparing;
 mod offsets;
 
 use std::cell::RefCell;
@@ -169,7 +171,7 @@ pub extern "C" fn model_has_build() -> u32 {
 ///
 /// # Safety
 /// `p` is null or a NUL-terminated string.
-#[cfg(feature = "build")]
+#[cfg(any(feature = "build", feature = "diff"))]
 unsafe fn optional_str(p: *const c_char) -> Result<Option<String>, &'static str> {
     if p.is_null() {
         return Ok(None);
@@ -262,6 +264,218 @@ pub unsafe extern "C" fn model_build_report(h: *const Handle, len: *mut u32) -> 
         *len = n;
     }
     h.map_or(std::ptr::null(), |h| h.info.as_ptr())
+}
+
+/// `1` when this library was built with the `diff` feature.
+#[unsafe(no_mangle)]
+pub extern "C" fn model_has_diff() -> u32 {
+    u32::from(cfg!(feature = "diff"))
+}
+
+/// Hands `text` to the caller as an owned C string; null (and an error) when
+/// it contains a NUL byte.
+#[cfg(feature = "diff")]
+fn into_c_string(text: String) -> *mut c_char {
+    match CString::new(text) {
+        Ok(c) => c.into_raw(),
+        Err(_) => {
+            set_error("result contains a NUL byte");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `model.diff/1` between two open models, at most 100 items per list, as an
+/// owned NUL-terminated string to release with `model_string_free`. Null on
+/// error (see `model_last_error`): a null handle, or a library built without
+/// the `diff` feature (`model_has_diff`).
+///
+/// # Safety
+/// `before` and `after` are null or live handles from `model_open` /
+/// `model_build`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn model_diff_json(
+    before: *const Handle,
+    after: *const Handle,
+) -> *mut c_char {
+    #[cfg(feature = "diff")]
+    {
+        // SAFETY: forwarded from this function's contract.
+        let (Some(before), Some(after)) = (unsafe { handle(before) }, unsafe { handle(after) })
+        else {
+            set_error("null handle");
+            return std::ptr::null_mut();
+        };
+        match comparing::diff(&before.model, &after.model, None) {
+            Ok(text) => into_c_string(text),
+            Err(e) => {
+                set_error(e);
+                std::ptr::null_mut()
+            }
+        }
+    }
+    #[cfg(not(feature = "diff"))]
+    {
+        let _ = (before, after);
+        set_error("this library was built without the `diff` feature");
+        std::ptr::null_mut()
+    }
+}
+
+/// `model_diff_json` with options: `options_json` is null or `{"limit": n,
+/// "before_label": s, "after_label": s}` (limit defaults to 100 items per
+/// list, `0` is all). Null on error, like `model_diff_json`, and for invalid
+/// options.
+///
+/// # Safety
+/// `before` and `after` are null or live handles; `options_json` is null or
+/// NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn model_diff_json_with(
+    before: *const Handle,
+    after: *const Handle,
+    options_json: *const c_char,
+) -> *mut c_char {
+    #[cfg(feature = "diff")]
+    {
+        // SAFETY: forwarded from this function's contract.
+        let (before, after, options) =
+            unsafe { (handle(before), handle(after), optional_str(options_json)) };
+        let (Some(before), Some(after)) = (before, after) else {
+            set_error("null handle");
+            return std::ptr::null_mut();
+        };
+        let Ok(options) = options else {
+            set_error("options are not UTF-8");
+            return std::ptr::null_mut();
+        };
+        match comparing::diff(&before.model, &after.model, options.as_deref()) {
+            Ok(text) => into_c_string(text),
+            Err(e) => {
+                set_error(e);
+                std::ptr::null_mut()
+            }
+        }
+    }
+    #[cfg(not(feature = "diff"))]
+    {
+        let _ = (before, after, options_json);
+        set_error("this library was built without the `diff` feature");
+        std::ptr::null_mut()
+    }
+}
+
+/// `model.refactor/1` between two open models with the bundled profiles, as
+/// an owned NUL-terminated string to release with `model_string_free`.
+/// `options_json` is null or `{"op": [ids], "min_confidence":
+/// "exact|likely|low", "limit": n}` (limit defaults to 100 items per list).
+/// Null on error (see `model_last_error`): a null handle, invalid options, or
+/// a library built without the `diff` feature.
+///
+/// # Safety
+/// `before` and `after` are null or live handles; `options_json` is null or
+/// NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn model_refactorings_json(
+    before: *const Handle,
+    after: *const Handle,
+    options_json: *const c_char,
+) -> *mut c_char {
+    #[cfg(feature = "diff")]
+    {
+        // SAFETY: forwarded from this function's contract.
+        let (before, after, options) =
+            unsafe { (handle(before), handle(after), optional_str(options_json)) };
+        let (Some(before), Some(after)) = (before, after) else {
+            set_error("null handle");
+            return std::ptr::null_mut();
+        };
+        let Ok(options) = options else {
+            set_error("options are not UTF-8");
+            return std::ptr::null_mut();
+        };
+        match comparing::refactorings(&before.model, &after.model, options.as_deref()) {
+            Ok(text) => into_c_string(text),
+            Err(e) => {
+                set_error(e);
+                std::ptr::null_mut()
+            }
+        }
+    }
+    #[cfg(not(feature = "diff"))]
+    {
+        let _ = (before, after, options_json);
+        set_error("this library was built without the `diff` feature");
+        std::ptr::null_mut()
+    }
+}
+
+/// What-if application (design §6.4): a NEW handle on `before` with the
+/// steps of a refactoring report applied, to release with `model_free` like
+/// any other (`before` stays valid). `refactor_json` is a `model.refactor/1`
+/// document detected without a limit (`{"limit": 0}` in
+/// `model_refactorings_json`'s options) so that its steps carry their edits;
+/// `steps_json` is null, empty (all steps) or a JSON array of step ids, whose
+/// dependencies must be included. `model_build_report` of the new handle is a
+/// JSON summary: `{"applied", "touched", "entities", "relations", "sites"}`.
+/// Null on error (see `model_last_error`): a null handle, invalid JSON, an
+/// unknown step, edits that cannot be applied, or a library built without the
+/// `diff` feature.
+///
+/// # Safety
+/// `before` is null or a live handle; `refactor_json` is NUL-terminated;
+/// `steps_json` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn model_apply_json(
+    before: *const Handle,
+    refactor_json: *const c_char,
+    steps_json: *const c_char,
+) -> *mut Handle {
+    #[cfg(feature = "diff")]
+    {
+        // SAFETY: forwarded from this function's contract.
+        let (before, refactor, steps) = unsafe {
+            (
+                handle(before),
+                optional_str(refactor_json),
+                optional_str(steps_json),
+            )
+        };
+        let Some(before) = before else {
+            set_error("null handle");
+            return std::ptr::null_mut();
+        };
+        let (Ok(Some(refactor)), Ok(steps)) = (refactor, steps) else {
+            set_error("refactor and steps must be UTF-8 (refactor is required)");
+            return std::ptr::null_mut();
+        };
+        match comparing::apply(&before.model, &refactor, steps.as_deref()) {
+            Ok((model, summary)) => Box::into_raw(Box::new(Handle::new(model, summary))),
+            Err(e) => {
+                set_error(e);
+                std::ptr::null_mut()
+            }
+        }
+    }
+    #[cfg(not(feature = "diff"))]
+    {
+        let _ = (before, refactor_json, steps_json);
+        set_error("this library was built without the `diff` feature");
+        std::ptr::null_mut()
+    }
+}
+
+/// Releases a string returned by `model_diff_json`, `model_diff_json_with` or
+/// `model_refactorings_json`.
+///
+/// # Safety
+/// `s` is null or such a string, not used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn model_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        // SAFETY: `s` came from `CString::into_raw` in this library and is freed once.
+        drop(unsafe { CString::from_raw(s) });
+    }
 }
 
 /// Frees a handle; all pointers obtained from it become invalid.
@@ -586,6 +800,171 @@ mod tests {
         std::fs::write(&path, &bin[..bin.len() - 1]).expect("write");
         // SAFETY: valid NUL-terminated path.
         unsafe { assert!(model_open(c.as_ptr()).is_null()) };
+    }
+
+    #[test]
+    fn without_the_feature_comparisons_report_it() {
+        // SAFETY: null handles are accepted.
+        unsafe {
+            let out = model_diff_json(std::ptr::null(), std::ptr::null());
+            assert!(out.is_null());
+            let out = model_refactorings_json(std::ptr::null(), std::ptr::null(), std::ptr::null());
+            assert!(out.is_null());
+            model_string_free(std::ptr::null_mut());
+            assert!(
+                model_apply_json(std::ptr::null(), std::ptr::null(), std::ptr::null()).is_null()
+            );
+            assert!(
+                model_diff_json_with(std::ptr::null(), std::ptr::null(), std::ptr::null())
+                    .is_null()
+            );
+        }
+        let message = unsafe { CStr::from_ptr(model_last_error()) }.to_string_lossy();
+        assert!(!message.is_empty());
+        assert_eq!(model_has_diff(), u32::from(cfg!(feature = "diff")));
+    }
+
+    #[cfg(feature = "diff")]
+    #[test]
+    fn compares_two_models() {
+        use model_core::{EntityKind, ModelBuilder};
+        let write = |name: &str, methods: &[&str]| {
+            let mut b = ModelBuilder::new();
+            let c = b.entity("model java . . p/C#", EntityKind::Class, "C");
+            for m in methods {
+                let id = b.entity(&format!("model java . . p/C#{m}()."), EntityKind::Method, m);
+                b.set_parent(id, Some(c));
+            }
+            let path = temp(name, &serde_json::to_string(&b.build()).expect("serialise"));
+            CString::new(path.to_str().expect("utf8")).expect("cstring")
+        };
+        let (old, new) = (write("old.json", &["a"]), write("new.json", &["b"]));
+        // SAFETY: valid paths and handles; every string and handle freed once.
+        unsafe {
+            let (before, after) = (model_open(old.as_ptr()), model_open(new.as_ptr()));
+            assert!(!before.is_null() && !after.is_null());
+
+            let diff = model_diff_json(before, after);
+            assert!(!diff.is_null());
+            let json: serde_json::Value =
+                serde_json::from_str(&CStr::from_ptr(diff).to_string_lossy()).expect("json");
+            assert_eq!(json["schema"], "model.diff/1");
+            model_string_free(diff);
+
+            let labelled =
+                CString::new(r#"{"limit":3,"before_label":"v1","after_label":"v2"}"#).expect("c");
+            let diff = model_diff_json_with(before, after, labelled.as_ptr());
+            assert!(!diff.is_null());
+            let json: serde_json::Value =
+                serde_json::from_str(&CStr::from_ptr(diff).to_string_lossy()).expect("json");
+            assert_eq!(json["before"]["label"], "v1", "{json}");
+            assert_eq!(json["after"]["label"], "v2", "{json}");
+            model_string_free(diff);
+            let bad = CString::new("nope").expect("c");
+            assert!(model_diff_json_with(before, after, bad.as_ptr()).is_null());
+
+            let options = CString::new(r#"{"min_confidence":"likely","limit":5}"#).expect("c");
+            for opts in [std::ptr::null(), options.as_ptr()] {
+                let out = model_refactorings_json(before, after, opts);
+                assert!(!out.is_null());
+                let json: serde_json::Value =
+                    serde_json::from_str(&CStr::from_ptr(out).to_string_lossy()).expect("json");
+                assert_eq!(json["schema"], "model.refactor/1");
+                model_string_free(out);
+            }
+
+            for bad in [r#"{"op":["nope"]}"#, r#"{"min_confidence":"x"}"#, "nope"] {
+                let bad = CString::new(bad).expect("c");
+                assert!(model_refactorings_json(before, after, bad.as_ptr()).is_null());
+                assert!(!CStr::from_ptr(model_last_error()).to_bytes().is_empty());
+            }
+            assert!(model_diff_json(before, std::ptr::null()).is_null());
+            model_free(before);
+            model_free(after);
+        }
+    }
+
+    #[cfg(feature = "diff")]
+    #[test]
+    fn applies_a_refactoring_to_a_new_handle() {
+        use model_core::{EntityKind, ModelBuilder};
+        let class = |name: &str| {
+            let mut b = ModelBuilder::new();
+            let c = b.entity(
+                &format!("model java . . p/{name}#"),
+                EntityKind::Class,
+                name,
+            );
+            for m in ["a", "b", "c"] {
+                let id = b.entity(
+                    &format!("model java . . p/{name}#{m}()."),
+                    EntityKind::Method,
+                    m,
+                );
+                b.set_parent(id, Some(c));
+            }
+            let path = temp(
+                &format!("apply-{name}.json"),
+                &serde_json::to_string(&b.build()).expect("serialise"),
+            );
+            CString::new(path.to_str().expect("utf8")).expect("cstring")
+        };
+        let (old, new) = (class("Old"), class("Renamed"));
+        let unlimited = CString::new(r#"{"limit":0}"#).expect("c");
+        // SAFETY: valid paths and handles; every string and handle freed once.
+        unsafe {
+            let (before, after) = (model_open(old.as_ptr()), model_open(new.as_ptr()));
+            assert!(!before.is_null() && !after.is_null());
+            let report = model_refactorings_json(before, after, unlimited.as_ptr());
+            assert!(!report.is_null());
+            let doc = CStr::from_ptr(report).to_owned();
+            model_string_free(report);
+            let parsed: serde_json::Value =
+                serde_json::from_str(&doc.to_string_lossy()).expect("json");
+            assert!(
+                parsed["steps"]["total"].as_u64().unwrap_or(0) >= 1,
+                "{parsed}"
+            );
+
+            let applied = model_apply_json(before, doc.as_ptr(), std::ptr::null());
+            assert!(!applied.is_null());
+            assert_eq!(model_entity_count(applied), model_entity_count(after));
+            assert_eq!(model_entity_count(before), 4);
+            let mut len = 0;
+            let p = model_build_report(applied, &mut len);
+            let summary: serde_json::Value =
+                serde_json::from_slice(std::slice::from_raw_parts(p, len as usize))
+                    .expect("summary");
+            assert!(summary["applied"].as_array().is_some_and(|a| !a.is_empty()));
+            model_free(applied);
+
+            let none = CString::new("[]").expect("c");
+            let nothing = model_apply_json(before, doc.as_ptr(), none.as_ptr());
+            assert!(!nothing.is_null(), "an empty selection means all steps");
+            model_free(nothing);
+
+            for (refactor, steps) in [("nope", "[]"), (doc.to_str().expect("utf8"), r#"["zz"]"#)] {
+                let (r, s) = (
+                    CString::new(refactor).expect("c"),
+                    CString::new(steps).expect("c"),
+                );
+                assert!(model_apply_json(before, r.as_ptr(), s.as_ptr()).is_null());
+                assert!(!CStr::from_ptr(model_last_error()).to_bytes().is_empty());
+            }
+            let limited = CString::new(parsed_cut(&parsed)).expect("c");
+            assert!(model_apply_json(before, limited.as_ptr(), std::ptr::null()).is_null());
+            assert!(model_apply_json(std::ptr::null(), doc.as_ptr(), std::ptr::null()).is_null());
+            model_free(before);
+            model_free(after);
+        }
+    }
+
+    /// The document with its steps listed as cut by a limit.
+    #[cfg(feature = "diff")]
+    fn parsed_cut(doc: &serde_json::Value) -> String {
+        let mut cut = doc.clone();
+        cut["steps"]["shown"] = serde_json::json!(0);
+        cut.to_string()
     }
 
     #[test]

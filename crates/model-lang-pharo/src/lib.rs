@@ -22,16 +22,21 @@ use std::path::Path;
 
 use anyhow::Context;
 use model_core::{
-    Descriptor, EntityId, EntityKind, KindId, LanguageId, ModelBuilder, Provenance, Range,
-    RelationKind, SymbolKey,
+    Descriptor, EntityId, EntityKind, Fingerprinter, KindId, LanguageId, ModelBuilder, Provenance,
+    Range, RelationKind, SymbolKey,
 };
 
+mod lex;
 mod sends;
 
 pub use sends::{Recv, Send};
 
 #[cfg(test)]
 mod tests;
+
+/// The refactoring-detection profile of Pharo (language id `pharo`), as JSON
+/// for `model-refactor`'s `Profiles::from_json_strs`.
+pub const REFACTOR_PROFILE: &str = include_str!("../refactor.json");
 
 /// Directories never descended into.
 pub const IGNORED_DIRS: &[&str] = &[".git", "pharo-local", "node_modules"];
@@ -173,6 +178,15 @@ const IGNORED_GLOBALS: &[&str] = &[
     "Date",
     "Time",
 ];
+
+/// Options of the Tonel frontend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PharoOptions {
+    /// Body fingerprints (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`) on
+    /// every method (its body, selector pattern excluded) and class (its
+    /// own methods' tokens in selector order). Off by default.
+    pub fingerprints: bool,
+}
 
 /// What the Tonel frontend contributed to a builder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -532,6 +546,8 @@ struct MethodFact {
     owner: String,
     class_side: bool,
     selector: String,
+    /// Body tokens, when fingerprints are on.
+    tokens: Option<Vec<(String, bool)>>,
 }
 
 struct FileFacts {
@@ -551,6 +567,7 @@ fn parse_source(
     file: &str,
     src: &str,
     dir_package: &str,
+    fingerprints: bool,
     warnings: &mut Vec<String>,
 ) -> FileFacts {
     let mut facts = FileFacts {
@@ -720,12 +737,19 @@ fn parse_source(
                 if class_side {
                     b.set_prop(id, "pharo.classSide", true);
                 }
+                let tokens = fingerprints.then(|| lex::tokens(&src[open..stop]));
+                if let Some(t) = &tokens {
+                    let mut f = Fingerprinter::new();
+                    t.iter().for_each(|(s, id)| f.push(s, *id));
+                    f.finish().set_props(b.props_mut(id));
+                }
                 facts.methods.push(MethodFact {
                     logical: logical.clone(),
                     id,
                     owner: cls.to_string(),
                     class_side,
                     selector: sel,
+                    tokens,
                 });
                 for name in capitalised_identifiers(&src[open..stop]) {
                     facts.uses.push((logical.clone(), name));
@@ -766,6 +790,16 @@ pub fn is_tonel_source(path: &str) -> bool {
 pub fn extract(
     b: &mut ModelBuilder,
     root: &Path,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<PharoStats> {
+    extract_with(b, root, &PharoOptions::default(), warnings)
+}
+
+/// [`extract`] with options.
+pub fn extract_with(
+    b: &mut ModelBuilder,
+    root: &Path,
+    opts: &PharoOptions,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<PharoStats> {
     let base = if root.join("src").is_dir() {
@@ -810,9 +844,16 @@ pub fn extract(
             .and_then(|d| d.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        files.push(parse_source(b, &rel, &src, &dir, warnings));
+        files.push(parse_source(
+            b,
+            &rel,
+            &src,
+            &dir,
+            opts.fingerprints,
+            warnings,
+        ));
     }
-    Ok(link(b, files))
+    Ok(link(b, files, opts.fingerprints))
 }
 
 /// [`extract`] over in-memory `(path, content)` pairs (paths relative to the
@@ -820,6 +861,16 @@ pub fn extract(
 pub fn extract_sources(
     b: &mut ModelBuilder,
     files: &[(String, String)],
+    warnings: &mut Vec<String>,
+) -> PharoStats {
+    extract_sources_with(b, files, &PharoOptions::default(), warnings)
+}
+
+/// [`extract_sources`] with options.
+pub fn extract_sources_with(
+    b: &mut ModelBuilder,
+    files: &[(String, String)],
+    opts: &PharoOptions,
     warnings: &mut Vec<String>,
 ) -> PharoStats {
     let mut files: Vec<&(String, String)> =
@@ -839,10 +890,10 @@ pub fn extract_sources(
                 .filter(|d| *d != base)
                 .and_then(|d| d.rsplit('/').next())
                 .unwrap_or_default();
-            parse_source(b, path, src, dir, warnings)
+            parse_source(b, path, src, dir, opts.fingerprints, warnings)
         })
         .collect();
-    link(b, parsed)
+    link(b, parsed, opts.fingerprints)
 }
 
 fn owner_of(logical: &str) -> String {
@@ -872,7 +923,7 @@ fn class_target(b: &mut ModelBuilder, classes: &HashMap<String, EntityId>, name:
 
 /// Links all parsed files on `b`: containment, heritage, references and the
 /// resolution of message sends into `Calls` with their source sites.
-fn link(b: &mut ModelBuilder, files: Vec<FileFacts>) -> PharoStats {
+fn link(b: &mut ModelBuilder, files: Vec<FileFacts>, fingerprints: bool) -> PharoStats {
     let mut stats = PharoStats {
         files: files.len(),
         ..PharoStats::default()
@@ -889,6 +940,21 @@ fn link(b: &mut ModelBuilder, files: Vec<FileFacts>) -> PharoStats {
         .iter()
         .flat_map(|f| f.scoped.iter().map(|(c, n)| (c.clone(), n.clone())))
         .collect();
+
+    // A class's fingerprint: the tokens of the methods its own file defines,
+    // class side after instance side, by selector.
+    for f in files.iter().filter(|_| fingerprints) {
+        let Some((_, class)) = &f.type_decl else {
+            continue;
+        };
+        let mut own: Vec<&MethodFact> = f.methods.iter().collect();
+        own.sort_by(|a, b| (a.class_side, &a.selector).cmp(&(b.class_side, &b.selector)));
+        let mut fp = Fingerprinter::new();
+        for (t, id) in own.iter().flat_map(|m| m.tokens.iter().flatten()) {
+            fp.push(t, *id);
+        }
+        fp.finish().set_props(b.props_mut(*class));
+    }
 
     let mut methods: HashMap<String, (EntityId, String, bool, String)> = HashMap::new();
     let mut by_selector: BTreeMap<String, BTreeSet<EntityId>> = BTreeMap::new();

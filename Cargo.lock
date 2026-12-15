@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "model-analysis"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-core",
@@ -1066,12 +1066,14 @@ dependencies = [
 
 [[package]]
 name = "model-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-analysis",
  "model-core",
+ "model-diff",
  "model-factory",
+ "model-refactor",
  "model-traits",
  "serde",
  "serde_json",
@@ -1079,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "model-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1087,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "model-detect"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1095,14 +1097,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-diff"
+version = "0.13.0"
+dependencies = [
+ "model-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "model-factory"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
  "model-analysis",
  "model-core",
  "model-detect",
+ "model-diff",
  "model-index",
  "model-lang-java",
  "model-lang-pharo",
@@ -1120,17 +1133,20 @@ dependencies = [
 
 [[package]]
 name = "model-ffi"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "model-analysis",
  "model-core",
+ "model-diff",
  "model-factory",
+ "model-refactor",
+ "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "model-fm3"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1138,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "model-graphql"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-graphql",
@@ -1161,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "model-index"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1174,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "model-lang-java"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1190,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "model-lang-pharo"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1200,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "model-lang-python"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1214,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "model-lang-rust"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "model-core",
  "model-link",
@@ -1226,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "model-lang-typescript"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "model-core",
  "model-traits",
@@ -1239,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "model-link"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-core",
@@ -1251,13 +1267,14 @@ dependencies = [
 
 [[package]]
 name = "model-mcp"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-analysis",
  "model-cli",
  "model-core",
  "model-factory",
+ "model-treesitter",
  "rmcp",
  "schemars",
  "serde",
@@ -1267,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "model-moose"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "model-analysis",
  "model-core",
@@ -1278,8 +1295,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-refactor"
+version = "0.13.0"
+dependencies = [
+ "model-core",
+ "model-diff",
+ "model-lang-pharo",
+ "model-refactor-ops",
+ "model-treesitter",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "model-refactor-ops"
+version = "0.13.0"
+dependencies = [
+ "model-core",
+ "model-diff",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "model-scip"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-core",
@@ -1291,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "model-session"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "model-core",
@@ -1303,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "model-traits"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "model-core",
  "model-fm3",
@@ -1312,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "model-treesitter"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1333,18 +1375,21 @@ dependencies = [
 
 [[package]]
 name = "model-wasm"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-graphql",
  "futures-executor",
  "model-core",
+ "model-diff",
  "model-graphql",
  "model-lang-java",
  "model-lang-pharo",
  "model-lang-python",
  "model-lang-typescript",
+ "model-refactor",
  "model-treesitter",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]

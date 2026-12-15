@@ -2,11 +2,94 @@
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-15
+
 ### Added
 
+- `model-diff` (new crate): matching of two models with key normalisation
+  (package/version, ordinal disambiguators, impl generics, ignored kinds),
+  primitive delta with range-only `shifted`, `model.diff/1`, `Facts` (also over
+  the serialisable `Neighbourhood`, with `RelFacts::flags` site flags); overload
+  matching also compares declared parameter types. `model-core`: `SiteFlags` is
+  serialisable.
+- `model-refactor-ops` (new crate): the operator trait, catalogue, built-in
+  operators, language profiles, `props`, `Error` and the `Plugin` trait. Plugin
+  authors depend on `model-refactor-ops` only; `model-refactor` re-exports it
+  (`model_refactor::ops::...`).
+- `model-refactor` (new crate): refactoring detection between two models, tiers
+  1 and 2 (rename, moves, pull-up/push-down, extract/collapse hierarchy,
+  signature including pure parameter reorder, annotations, modifiers, declared
+  types, extract/inline method and class, encapsulate field, introduce
+  parameter object), `model.refactor/1`. Design: `docs/refactoring-detection.md`.
+  - Language profiles are JSON data; `operators.<id>.enabled` disables an
+    operator for a language; `reflective` and `operators` ids are validated at
+    load (`refactor.profile_invalid`); plug-in operator ids are accepted through
+    `Profiles::from_json_strs_deferred` and `Engine::validate()`
+    (`Profile::check_operators` / `Profiles::check_operators`). Profiles:
+    `docs/refactoring-profiles.md`.
+  - Plug-ins through the `Plugin` trait; `Options::from_args` is shared by the
+    CLI, FFI and wasm.
+  - Extract/inline callable use a token budget built from the call site, the
+    declaration and the parameters; added or removed files whose content is
+    explained by steps are covered by them; a type that moves or is renamed
+    takes its attached containers (Rust `impl` blocks) along; replay pruning
+    scales with `Options::validation_budget`.
+- What-if application (design §6.4): `ModelBuilder::from_model_rewritten(model,
+  &Rewrite)` and `ModelBuilder::set_name` in `model-core`; `model_refactor::{apply,
+  apply_edits, StepEdits, select, apply_selected, Applied}` replay the edits of
+  selected steps (with dependency checks) on the `before` model; `Step::edits`
+  is an additive `edits` array in `model.refactor/1`. Exposed as
+  `model apply <before> <refactor.json|after> [--step ID]... --out FILE`,
+  `model_cli::api::{apply, apply_summary, ApplySource}`, the MCP tool
+  `model_apply` (optional impact of touched entities, `replace_loaded`) and
+  `model-ffi` `model_apply_json` (feature `diff`).
+- CLI: `model diff <before> <after>`, `model refactorings <before> <after>`,
+  `model build --fingerprints`.
+- Clients: `model-mcp` tools `model_diff` and `model_refactorings` (`base`,
+  `op`, `min_confidence`, `limit`); `model-wasm` `Engine::diff` /
+  `Engine::refactorings` (and `diff_with`); `model-ffi` feature `diff`:
+  `model_diff_json`, `model_diff_json_with` (`limit`, `before_label`,
+  `after_label`), `model_refactorings_json`, `model_string_free`,
+  `model_has_diff`.
+- Opt-in body fingerprints (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`):
+  `BuildOptions::fingerprints`, `ExtractOptions::fingerprints`,
+  `model_lang_pharo::extract_sources_with`. Off by default: models are
+  unchanged. Rust models built from a rust-analyzer index get them too
+  (`model_lang_rust::fingerprint`, own Rust lexer; `IncrementalBuild` lexes
+  each source once per content). Cost on the synthetic `examples/memory` model:
+  +38 B per fingerprinted entity, +3.9 % of the heap.
+- `model-scip` reads `Document.position_encoding` (`ScipDocument::encoding`,
+  `PositionEncoding`, `byte_col`); Rust fingerprints convert UTF-16/UTF-32
+  columns to byte columns.
+- `model-refactor` RefactoringMiner differential harness (test-only):
+  `tests/common/rm.rs`, `examples/rm_compare.rs` (precision/recall per operator
+  and confidence, false positive/negative lists, `unjudged_exact_steps`),
+  `docs/refactoring-evaluation.md`.
 - `model-ffi`: `model_version` returns the library version as a `StrRef`
   (`0.12.0` for a release, `0.12.0-alpha` when the checkout is not exactly the
   matching `vX.Y.Z` tag). `model_abi_version` stays the ABI revision counter.
+
+### Changed
+
+- `model_changes` moved to `model_diff::keyed`; `model-factory` still
+  re-exports it.
+- `ModelBuilder::from_model` keeps per-site flags (READ/WRITE) and the traits of
+  the default kinds (derived models of `model-session` lost them).
+- Tree-sitter fragment format 2 → 3 (fingerprints): cached fragments of 0.12.0 are
+  rebuilt once.
+- Twenty-three published crates; `model-diff` and `model-refactor-ops` are
+  published before `model-refactor`.
+
+### Fixed
+
+- `model-index`: `cs launch` now names scip-java's main class
+  (`-M org.scip_code.scip_java.ScipJava`); without it the fallback failed with
+  `NoMainClassFound` and every Java build silently fell back to tree-sitter.
+- `model-index`: a `JAVA_HOME` pointing at a removed JDK (a stale Homebrew
+  version) is dropped for the indexer, with a warning, instead of failing
+  Maven's wrapper. A project path containing whitespace skips scip-java (its
+  `javac` wrapper splits it) with an explicit warning, and the bash 3.2 failure
+  of that wrapper now carries a hint to install a newer bash.
 
 ## 0.12.0 — 2026-12-03
 

@@ -1,6 +1,6 @@
 # Usage guide
 
-The reference for the APIs and the servers of the 0.12.0 release: what each
+The reference for the APIs and the servers of the 0.13.0 release: what each
 layer gives you, how to call it, and its limits. For worked scenarios with
 output you can reproduce, see [examples.md](examples.md).
 
@@ -251,6 +251,37 @@ model JSON, so a saved model keeps its concepts.
 
 Archetype default kinds cannot carry a concept (`set_kind_concept` returns
 false): they already have their archetype type.
+
+### The Java indexer on macOS
+
+`scip-java` runs Maven's wrapper, so the environment must be able to start a
+JDK. Three traps, each of which used to end in a silent tree-sitter-only build:
+
+- **`bash` ≥ 4.4.** macOS ships 3.2 as `/bin/bash`, and scip-java's generated
+  `javac` wrapper expands an empty array under `set -u`, which bash < 4.4
+  rejects (`LAUNCHER_ARGS[@]: unbound variable`). `brew install bash` is enough
+  when `/opt/homebrew/bin` comes before `/bin` in `PATH`.
+- **A real `JAVA_HOME`.** A Homebrew upgrade deletes the version a stale
+  `export JAVA_HOME=/opt/homebrew/Cellar/openjdk/<old>/...` points at; Maven's
+  wrapper then refuses to start. Model drops such a `JAVA_HOME` for the indexer
+  and says so in the build warnings, but prefer fixing the shell profile
+  (`export JAVA_HOME=$(/usr/libexec/java_home -v 21)`).
+- **No whitespace in the project path.** scip-java passes the build root to
+  `javac` unquoted (`scip-javac: unknown flag 'Models/jpetstore/...'`). Move the
+  checkout to a path without spaces, or index a copy of it; Model skips the
+  indexer with a warning when the root contains whitespace.
+- **The full build, not just javac.** scip-java runs `mvnw clean verify
+  -DskipTests` (or the Gradle equivalent): a project whose `verify` starts a
+  container or runs integration tests fails there (jpetstore's `cargo` plugin
+  starts Tomcat). Compiling main and test sources is enough for an index, so
+  pass a build command after `--` and reuse the result:
+  `scip-java index --output index.scip -- -q -DskipTests test-compile`, then a
+  build with reindexing off (`--reindex never`, or `reindex: 0` from the FFI)
+  uses that `index.scip`.
+
+`cs launch` also needs the artifact's main class spelled out (`-M
+org.scip_code.scip_java.ScipJava`); Model does that itself when `scip-java` is
+not installed, so `cs` alone is enough.
 
 ### Indexing a project the built-in indexers cannot build
 

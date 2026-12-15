@@ -3,13 +3,53 @@
 
 use std::time::Instant;
 
-use model_core::{EntityKind, LanguageId, ModelBuilder, Provenance, Range, RelationKind};
+use model_core::{
+    EntityKind, Fingerprinter, LanguageId, Model, ModelBuilder, Provenance, Range, RelationKind,
+};
 
 const TYPES: u32 = 20_000;
 const METHODS_PER_TYPE: u32 = 10;
 const CALLS_PER_METHOD: u32 = 25;
 
+/// Four fingerprint props (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`)
+/// of a pseudo-body, distinct per entity.
+fn fingerprint(b: &mut ModelBuilder, id: model_core::EntityId, n: u32) {
+    let mut f = Fingerprinter::new();
+    for t in 0..20 + n % 50 {
+        f.push(&format!("tok{}", (n + t) % 97), t % 3 == 0);
+    }
+    f.finish().set_props(b.props_mut(id));
+}
+
+/// Heap bytes per entity of the model built with and without fingerprints.
+fn fingerprint_cost() {
+    let with = |fp: bool| -> (Model, usize) {
+        let (m, _) = synthetic(fp);
+        let n = m.entity_count();
+        (m, n)
+    };
+    let (plain, n) = with(false);
+    let (printed, _) = with(true);
+    let (a, b) = (plain.memory().heap_bytes, printed.memory().heap_bytes);
+    println!(
+        "fingerprints: {n} entities; without {a} B ({:.1} B/entity), with {b} B ({:.1} B/entity), +{:.1} B per entity, +{:.1} B per fingerprinted entity ({:.1}%)",
+        a as f64 / n as f64,
+        b as f64 / n as f64,
+        (b - a) as f64 / n as f64,
+        (b - a) as f64 / f64::from(TYPES * (1 + METHODS_PER_TYPE)),
+        100.0 * (b - a) as f64 / a as f64
+    );
+}
+
 fn main() {
+    let t = Instant::now();
+    let (m, built) = synthetic(false);
+    let s = m.memory();
+    report(&m, &s, built, t);
+    fingerprint_cost();
+}
+
+fn synthetic(fp: bool) -> (Model, std::time::Duration) {
     let t = Instant::now();
     let java = LanguageId::new("java");
     let mut b = ModelBuilder::new();
@@ -21,6 +61,9 @@ fn main() {
         let ty = b.entity(&ty_key, EntityKind::Class, &format!("Type{t}"));
         b.set_parent(ty, Some(pkg));
         b.set_language(ty, &java);
+        if fp {
+            fingerprint(&mut b, ty, t);
+        }
         let file = format!("src/main/java/com/acme/p{}/Type{t}.java", t % 200);
         b.set_source(
             ty,
@@ -36,6 +79,9 @@ fn main() {
             );
             b.set_parent(id, Some(ty));
             b.set_language(id, &java);
+            if fp {
+                fingerprint(&mut b, id, t * METHODS_PER_TYPE + m);
+            }
             let line = 10 + m * 30;
             b.set_source(
                 id,
@@ -59,8 +105,10 @@ fn main() {
         }
     }
     let built = t.elapsed();
-    let m = b.build();
-    let s = m.memory();
+    (b.build(), built)
+}
+
+fn report(m: &Model, s: &model_core::MemoryStats, built: std::time::Duration, t: Instant) {
     println!("{s:#?}");
     println!(
         "build {:?} + freeze {:?}; {:.1} MiB, {:.1} bytes/site (all included)",

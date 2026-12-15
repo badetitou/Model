@@ -17,7 +17,7 @@ flowchart TB
   L0["L0 · foundations<br/>model-core · model-fm3"]
   L1["L1 · facts and data<br/>model-traits · model-detect · model-scip<br/>model-index · model-treesitter · model-link"]
   L2["L2 · language entry points<br/>model-lang-pharo · model-lang-python · model-lang-java<br/>model-lang-typescript · model-lang-rust"]
-  L3["L3 · composition and analyses<br/>model-factory · model-analysis"]
+  L3["L3 · composition and analyses<br/>model-factory · model-analysis · model-diff · model-refactor-ops · model-refactor"]
   L4["L4 · clients and integrations<br/>model-cli · model-mcp · model-session · model-graphql<br/>model-moose · model-ffi · model-wasm"]
 
   L0 --> L1
@@ -38,12 +38,12 @@ picture.
 flowchart LR
   gql["model-graphql"] -.->|feature server| factory["model-factory"]
   gql -.->|feature server| session["model-session"]
-  ffi["model-ffi"] -.->|feature build| factory
+  ffi["model-ffi"] -.->|features build, diff| factory
 ```
 
 `model-graphql` enables `server` by default; `model-wasm` disables it, so the
 schema alone stays WASM-compatible. `model-ffi` needs `factory` only with its
-`build` feature.
+`build` or `diff` feature (`diff` also adds `model-diff` and `model-refactor`).
 
 ## Exact edges
 
@@ -85,24 +85,39 @@ rust-analyzer only encodes in symbol names.
 | Crate | Normal | Optional | Dev | Role |
 |---|---|---|---|---|
 | [model-analysis](../crates/model-analysis) | core | — | — | structural and code metrics, degrees, cycles, unused, impact, derived relations |
-| [model-factory](../crates/model-factory) | analysis, core, detect, index, lang-java, lang-pharo, lang-python, lang-rust, lang-typescript, link, scip, treesitter | — | — | facade: detect → index → extract → link |
+| [model-factory](../crates/model-factory) | analysis, core, detect, diff, index, lang-java, lang-pharo, lang-python, lang-rust, lang-typescript, link, scip, treesitter | — | — | facade: detect → index → extract → link |
 
 `model-factory` is the only crate that pulls every source of facts. Clients
 should depend on it rather than assembling the frontends themselves.
 It also uses the workspace's existing `ignore` dependency for the input
 snapshots of `IncrementalBuild`, with the same ignore rules as source detection.
 
+### Comparison and refactoring detection
+
+| Crate | Normal | Optional | Dev | Role |
+|---|---|---|---|---|
+| [model-diff](../crates/model-diff) | core | — | — | matching of two models on normalised keys, primitive delta, `Facts` view |
+| [model-refactor-ops](../crates/model-refactor-ops) | core, diff | — | — | operator trait, catalogue, built-in operators, language profiles, `Plugin` (plugin authors depend on this only) |
+| [model-refactor](../crates/model-refactor) | core, diff, refactor-ops | — | lang-pharo, treesitter | operator catalogue, language profiles, detection, coverage, validation (re-exports `model-refactor-ops`) |
+
+None of these crates names a language or reads the file system: they compile for
+`wasm32-unknown-unknown`. Language profiles are data that `model-treesitter`
+and `model-lang-pharo` expose as plain JSON strings (no dependency on
+`model-refactor-ops`); the dev edges only load them in tests and in the
+`rm_compare` example ([refactoring-evaluation.md](refactoring-evaluation.md)). See
+[refactoring-profiles.md](refactoring-profiles.md).
+
 ### Clients and integrations
 
 | Crate | Normal | Optional | Dev | Role |
 |---|---|---|---|---|
-| [model-cli](../crates/model-cli) | analysis, core, factory | — | — | `model` binary, stateless JSON commands |
-| [model-mcp](../crates/model-mcp) | analysis, cli, core, factory | — | — | MCP server keeping a model in memory |
+| [model-cli](../crates/model-cli) | analysis, core, diff, factory, refactor, traits | — | — | `model` binary, stateless JSON commands |
+| [model-mcp](../crates/model-mcp) | analysis, cli, core, factory (+ diff and refactor through cli) | — | — | MCP server keeping a model in memory |
 | [model-session](../crates/model-session) | core, factory, traits | — | — | `require(scope, traits)`, only the needed layers |
 | [model-graphql](../crates/model-graphql) | analysis, core, traits | factory, session (feature `server`, on by default) | lang-pharo, treesitter | GraphQL server / executable schema |
 | [model-moose](../crates/model-moose) | core, analysis, fm3, traits | — | fm3 (duplicate), treesitter | Moose JSON import/export and diff |
-| [model-ffi](../crates/model-ffi) | core, analysis | factory (feature `build`) | — | C ABI over a frozen `Model` |
-| [model-wasm](../crates/model-wasm) | core, graphql (without `server`), lang-java, lang-pharo, lang-python, lang-typescript, treesitter | — | — | in-browser build + GraphQL |
+| [model-ffi](../crates/model-ffi) | core, analysis | factory (feature `build`), diff, refactor (feature `diff`) | — | C ABI over a frozen `Model` |
+| [model-wasm](../crates/model-wasm) | core, diff, refactor, graphql (without `server`), lang-java, lang-pharo, lang-python, lang-typescript, treesitter | — | — | in-browser build + GraphQL; `diff` / `refactorings` of two file sets |
 
 Dev edges do not change what a downstream user compiles. They matter for local
 tests: for instance `model-treesitter` checks its output against SCIP fixtures,
@@ -123,6 +138,7 @@ frontends.
 | Run generic analyses | [model-analysis](../crates/model-analysis) | re-exported as `model_factory::analysis` |
 | Exchange with Moose / Famix | [model-fm3](../crates/model-fm3), [model-traits](../crates/model-traits) | [model-moose](../crates/model-moose) |
 | Embed in Pharo through UFFI | [model-ffi](../crates/model-ffi) | feature `build` to build from sources; [Model-Moose-Importer](https://github.com/badetitou/Model-Moose-Importer) on the Pharo side |
+| Compare two models, detect refactorings | [model-diff](../crates/model-diff), [model-refactor](../crates/model-refactor) | profiles from [model-treesitter](../crates/model-treesitter) and [model-lang-pharo](../crates/model-lang-pharo); `model refactorings` in [model-cli](../crates/model-cli) |
 | Run in a browser | [model-wasm](../crates/model-wasm) | GraphQL without the `server` feature |
 
 ## Invariants and maintenance
@@ -132,7 +148,7 @@ frontends.
 - `model-traits` is the bridge between the core's opaque `TraitMask` and the
   FM3-derived trait data; Moose and the frontends meet there.
 - The graph is acyclic. [`scripts/crates.sh`](../scripts/crates.sh) lists the
-  twenty released crates in topological order; `model-mcp` and `model-wasm`
+  twenty-three released crates in topological order; `model-mcp` and `model-wasm`
   are workspace members outside that list today.
 - When adding an edge, update this page, keep the publish order valid, and run
   `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`

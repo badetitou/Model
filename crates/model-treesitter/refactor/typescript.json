@@ -1,0 +1,23 @@
+{
+  "language": "typescript",
+  "version": 1,
+  "keys": {
+    "ordinal": false,
+    "ignore_package": true,
+    "ignore_kinds": []
+  },
+  "roles": {
+    "member_container": [],
+    "type": [],
+    "parameter": [],
+    "local": []
+  },
+  "signature": { "source": "none" },
+  "props": {
+    "annotations": "decorators",
+    "modifiers": null,
+    "move_props": []
+  },
+  "reflective": { "rename": true, "move-member": true },
+  "operators": {}
+}

@@ -1,7 +1,7 @@
 //! Raw facts of one file, read with a query: definitions (nested by
 //! extent), uses (names to resolve later) and props.
 
-use model_core::{EntityKind, Range};
+use model_core::{EntityKind, Fingerprinter, Range};
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator};
 
@@ -66,6 +66,18 @@ pub(crate) struct Branch {
     pub site: Range,
 }
 
+/// Body fingerprint of a definition (`src.*` props), computed at extraction
+/// when `ExtractOptions::fingerprints` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Fp {
+    /// Definition (index into `Fragment::defs`).
+    pub owner: usize,
+    pub fp: u64,
+    pub fpn: u64,
+    pub sim: u64,
+    pub tokens: u64,
+}
+
 /// Everything extraction learns from one file, and nothing about any other:
 /// the unit that is cached per file and composed into a model.
 ///
@@ -89,12 +101,15 @@ pub struct Fragment {
     pub(crate) uses: Vec<Use>,
     pub(crate) props: Vec<Prop>,
     pub(crate) branches: Vec<Branch>,
+    /// Empty unless fingerprints were asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fingerprints: Vec<Fp>,
     /// Parsed with syntax errors (still extracted).
     pub has_errors: bool,
 }
 
 /// Version of the fragment layout; part of the cache tag.
-pub(crate) const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 3;
 
 /// A `Fine` kind is stored as its name.
 mod fine_name {
@@ -310,6 +325,7 @@ pub(crate) fn read(
     query: &Query,
     roles: &[Role],
     match_limit: Option<u32>,
+    fingerprints: bool,
 ) -> anyhow::Result<Fragment> {
     let mut parser = Parser::new();
     parser.set_language(&grammar.tree_sitter_language())?;
@@ -452,6 +468,11 @@ pub(crate) fn read(
             site,
         })
         .collect();
+    let fingerprints = if fingerprints {
+        fingerprint_defs(root, src, &defs)
+    } else {
+        Vec::new()
+    };
     Ok(Fragment {
         path: path.to_string(),
         language: grammar.language.to_string(),
@@ -461,6 +482,67 @@ pub(crate) fn read(
         uses,
         props,
         branches,
+        fingerprints,
         has_errors: root.has_error(),
     })
+}
+
+/// Fingerprints of the types and callables of `defs`: the leaf tokens of
+/// each definition's node, comments and the definition's own name left out,
+/// leaves of kinds containing `identifier` marked as identifiers.
+fn fingerprint_defs(root: Node, src: &[u8], defs: &[Def]) -> Vec<Fp> {
+    let mut out = Vec::new();
+    for (owner, d) in defs.iter().enumerate() {
+        let wanted = (d.kind.is_type() || d.kind.is_callable())
+            && !d.fine.is_some_and(|f| f.desc.is_attached());
+        if !wanted {
+            continue;
+        }
+        let (a, b) = (d.range, d.range);
+        let Some(node) = root.descendant_for_point_range(
+            tree_sitter::Point::new(a.start_line as usize, a.start_col as usize),
+            tree_sitter::Point::new(b.end_line as usize, b.end_col as usize),
+        ) else {
+            continue;
+        };
+        let mut f = Fingerprinter::new();
+        leaf_tokens(node, src, d.name_range, &mut f);
+        let print = f.finish();
+        out.push(Fp {
+            owner,
+            fp: print.fp,
+            fpn: print.fpn,
+            sim: print.sim,
+            tokens: print.tokens,
+        });
+    }
+    out
+}
+
+fn leaf_tokens(node: Node, src: &[u8], name: Range, f: &mut Fingerprinter) {
+    let mut cursor = node.walk();
+    'walk: loop {
+        let n = cursor.node();
+        let kind = n.kind();
+        let skip = kind.contains("comment");
+        if !skip && n.child_count() == 0 {
+            if !n.byte_range().is_empty() && range(n) != name {
+                let text = String::from_utf8_lossy(&src[n.byte_range()]);
+                f.push(text.trim(), kind.contains("identifier"));
+            }
+        } else if !skip && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.node() == node {
+                break 'walk;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
 }

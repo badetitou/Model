@@ -15,6 +15,7 @@ categories = ["development-tools"]
 model-core.workspace = true
 model-analysis.workspace = true
 model-detect.workspace = true
+model-diff.workspace = true
 model-index.workspace = true
 model-lang-pharo.workspace = true
 model-lang-java.workspace = true

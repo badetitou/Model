@@ -12,6 +12,16 @@ pub type Props = BTreeMap<String, Value>;
 /// derived metric: `model-analysis` computes cyclomatic complexity from it.
 pub const BRANCHES_PROP: &str = "complexity.branches";
 
+/// Opt-in body fingerprints (frontend facts, `BuildOptions::fingerprints`):
+/// FNV-1a of the body's tokens (`Int`, a `u64` stored as `i64`).
+pub const FINGERPRINT_PROP: &str = "src.fp";
+/// Same with identifiers replaced by a placeholder (equal modulo renamings).
+pub const FINGERPRINT_NORM_PROP: &str = "src.fpn";
+/// 64-bit SimHash of the token 3-grams (Hamming distance = similarity).
+pub const SIMHASH_PROP: &str = "src.sim";
+/// Number of body tokens.
+pub const TOKENS_PROP: &str = "src.tokens";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {

@@ -14,18 +14,51 @@ Structure (`../Structure`), its first client.
 
 - `crates/model-core` — serde only. `key` (SCIP-like `SymbolKey`),
   `builder` (`ModelBuilder`: get-or-create by key, relations deduplicated,
-  every occurrence site kept), `model` (frozen compact `Model`: interned
+  every occurrence site kept), `rewrite` (`from_model_rewritten(model, &Rewrite)`:
+  drop/rekey/reparent copy, ids compacted), `model` (frozen compact `Model`: interned
   strings, fixed rows, CSR relations/sites; views `EntityRef`/`RelationRef`),
   `serial` (JSON, loaded through the builder), `binary` (versioned column
   dump, `MODELBIN` magic, read back without the builder and checked; any
   corruption is an error), `strings` (interner),
   `BRANCHES_PROP` (frontend fact behind cyclomatic complexity).
-  `examples/memory.rs` measures the storage cost (design §3.2). `KindInfo` also
+  `examples/memory.rs` measures the storage cost (design §3.2) and the cost of fingerprint props (§6.3). `KindInfo` also
   carries optional `graphql_type`/`graphql_root` (concept names, set by the
   languages' data, serialised in the metamodel).
+- `crates/model-diff` — core only (+ serde, serde_json, thiserror); wasm32. `keyed::changes`
+  (exact-key `ModelChanges`, moved from model-factory, re-exported there);
+  `Facts` (read-only view by key, for `Model` and the serialisable
+  `Neighbourhood`; `RelFacts` carry sites and their read/write `flags`); `KeyRules`/`DiffOptions` (key normalisation: package,
+  ordinals, impl generics, ignored kinds); `diff()` → `Matching` (pairs with
+  basis, `aliases_broken`) + `Delta` (facets, `shifted`, provenance-merged
+  relations); `model.diff/1` JSON. No language name in `src/` (a test checks).
+- `crates/model-refactor-ops` — core + diff only (+ serde, serde_json, thiserror); wasm32. What plugin authors
+  depend on: `src/ops/` (operator trait, catalogue with literature aliases,
+  `Plugin`, `registry.rs` + one file per operator in `builtin/`), `profile`
+  (language profiles as data, read by the operators), `props`, `Error`. Never
+  imports detection code (a test in model-refactor checks). Split out of
+  `model-refactor` (design §2); the path `model_refactor::ops::...` still works.
+- `crates/model-refactor` — core + diff + refactor-ops only (+ serde, serde_json, thiserror); wasm32; re-exports
+  `model-refactor-ops` (`ops`, `profile`, `props`, `Error`, `Profile(s)`). Refactoring detection,
+  design `docs/refactoring-detection.md`, profiles `docs/refactoring-profiles.md`,
+  RefactoringMiner differential harness (test-only `tests/common/rm.rs`,
+  `examples/rm_compare.rs`; user-run commands) `docs/refactoring-evaluation.md`.
+  `engine/` (container-first fixpoint, coverage, ordering, overlay, replay →
+  residual, `select.rs`: `StepEdits`/`select`/`apply_selected` choose steps by id from a report or
+  a document, `apply.rs`: what-if on a model through
+  `ModelBuilder::from_model_rewritten`; `Step::edits`); `json.rs` (`model.refactor/1`). Profiles are JSON data in the
+  language crates (`model-treesitter/refactor/*.json`,
+  `model-lang-pharo/refactor.json`), read by name; fingerprint props
+  (`src.fp`/`src.fpn`/`src.sim`/`src.tokens`, opt-in `fingerprints` build
+  option, `model_core::fingerprint`) are tier 2's evidence. Profile
+  `operators.<id>.enabled` switches an operator off per language; `reflective`/
+  `operators` ids are validated at load (`Profiles::from_json_strs_deferred` + `Engine::validate()` for plug-in ids); `member_container.attached_to_type`
+  (`rust.impl`) moves a container with its type; added/removed files whose
+  content is all explained are covered by the step (`engine::cover_files`). No
+  language or fine kind name in `src/`.
 - `crates/model-scip` — `load(index.scip)` → `ScipIndex` (interned symbols,
   per-document definitions with enclosing range / references with import
-  role, symbol infos with `EntityKind`); raw-document helpers for caching.
+  role, symbol infos with `EntityKind`; `ScipDocument::encoding` = `Document.position_encoding`,
+  columns are otherwise used as given); raw-document helpers for caching.
   Documents and occurrences are decoded by hand (`Wire`): legacy `range`
   and scip-java 0.14's typed `single_line_range`/`multi_line_range` (8-11).
   Port of Structure's `structure-scip::scip`.
@@ -64,7 +97,9 @@ Structure (`../Structure`), its first client.
   relations (`Provenance::Frontend`) and owner list props. README holds the
   Model → FamixTypeScript class mapping; ported from Structure's `lang-ts/http.rs`.
 - `crates/model-lang-rust` — rust-analyzer SCIP frontend (owns Rust when an index is loaded; tree-sitter reads `.rs` otherwise) (`build`/`from_scip`,
-  `enrich` from the index after linking): modules, `rust.impl` blocks with
+  `enrich` from the index after linking; `fingerprint`/`fingerprint_with`: body fingerprints from
+  the definitions' enclosing ranges, own lexer `lex.rs`; `prepare_source`/`fingerprint_prepared`
+  for caching the lexed files, UTF-16/32 columns converted to bytes): modules, `rust.impl` blocks with
   `rust.self_type`/`rust.trait`, `Implements`/`Overrides` and `rust.enum_variant`
   kinds from symbol names (`kinds.json` concepts `RustImpl`/`rustImpls`,
   `RustEnumVariant`/`rustEnumVariants`); no grammar
@@ -78,7 +113,8 @@ Structure (`../Structure`), its first client.
   `FragmentCache`, git-blob keyed), `git.rs`. Port of Structure's `pipeline/{indexer,process,progress,scip_cache}`.
 - `crates/model-factory` (crate `model-factory`) — typed `Error` with stable `code()` (also
   `ScipError` in model-scip); `IncrementalBuild`: `update` (mtime/size pre-check),
-  `update_paths` (no walk), persistent fragments via `fragment_cache_dir`;
+  `update_paths` (no walk), persistent fragments via `fragment_cache_dir`, Rust fingerprints
+  lexed once per content through the snapshot (`BuildState::fingerprint_rust`);
   `examples/incremental_bench.rs` (scratch copies only). Facade `build(root, opts, progress)`: detect → one index
   job per indexer and outermost marker root → tree-sitter (relations off
   for indexed languages) → link (`Lift`, or `Create` without grammar).
@@ -86,7 +122,9 @@ Structure (`../Structure`), its first client.
   builds on fixtures (the user does).
 - `crates/model-cli` — bin `model` (`main.rs` dispatch, `commands.rs`, `load.rs`, `output.rs`):
   `detect`, `build` (atomic `--out`: binary unless `*.json`/`-`, `--format`;
-  default `--reindex never`), `query`,
+  default `--reindex never`; `--fingerprints`), `query`, `diff` (`model.diff/1`),
+  `refactorings` (`model.refactor/1`, profiles from `model_factory::refactor_profiles`),
+  `apply` (what-if: replays steps of a `model.refactor/1` document or of a detection run on `before`, writes the rewritten model),
   `context` (entity + callers + callees in one call), `impact`, `analysis`
   (`metrics|code-metrics|cycles|unused|degrees`); JSON on stdout, progress on stderr,
   `MODEL_TIMING=1` reports the per-invocation load of `model.json` (measured
@@ -142,13 +180,31 @@ Structure (`../Structure`), its first client.
   property against the full FamixJava FM3 fixture and round-trips through the
   importer. `examples/export.rs`. Acceptance in Moose: load with
   `FamixJavaModel new importFromJSONStream:`.
+- `crates/model-mcp` — stdio MCP server (`rmcp`) keeping a `Model` in memory (`service.rs`
+  state, `main.rs` tools). `model_diff` / `model_refactorings { base, op, min_confidence,
+  limit }`: the saved model at `base` against the loaded one, through
+  `model_cli::api::{diff_json, refactorings_json}` (bundled profiles). `model_apply
+  { base?, refactor | after, steps, impact, replace_loaded }`: what-if through
+  `model_cli::api::apply` (`model_refactor::apply_selected`); replaces the loaded model only
+  with `replace_loaded`.
+- `crates/model-wasm` — `Engine` (build in-memory files, GraphQL) + `wasm-bindgen` face;
+  `Engine::diff` / `Engine::diff_with` / `Engine::refactorings(before, after, options_json)` build both models in
+  memory with fingerprints on (wasm exports `diff`, `diff_with`, `refactorings`, files as JSON
+  `[[path, text], ...]`); profiles from `model-treesitter` + `model-lang-pharo`.
 - `crates/model-ffi` — C ABI (cdylib + rlib) over a frozen `Model` for foreign
   importers (Pharo UFFI). Depends on `model-core` + `model-analysis` (+ `serde_json`
   to open a `model.json`): no language, no Famix. Optional feature `build` (off by
   default; test it with `cargo test -p model-ffi --features build`) adds
   `model_build`: sources → handle in-process via `model-factory`, no JSON, no
   cache, no indexer unless asked; hence `model-ffi` is published after
-  `model-factory`. `model_open` → handle; flat
+  `model-factory`. Optional feature `diff` (`cargo test -p model-ffi --features diff`;
+  adds `model-diff`, `model-refactor`, `model-factory` for the profiles):
+  `model_diff_json(before, after)` / `model_diff_json_with(before, after, options_json)`
+  (`limit`, `before_label`, `after_label`) and `model_refactorings_json(before, after,
+  options_json)` over two open handles return an owned C string
+  (`model.diff/1` / `model.refactor/1`) freed with `model_string_free`;
+  `model_apply_json(before, refactor_json, steps_json)` returns a NEW handle (what-if
+  application, summary in `model_build_report`, freed with `model_free`); `model_has_diff`. `model_open` → handle; flat
   columns (entities, relations, CSR sites, kinds/languages, `StrRef` strings
   pointing into the model); `model_entity_props_json`; `model_entity_metrics`
   and `model_entity_metrics_batch` (LOC + cyclomatic complexity);
@@ -186,8 +242,9 @@ Structure (`../Structure`), its first client.
 
 ## Releasing
 
-The twenty crates listed in `scripts/crates.sh` are publishable on crates.io;
-`model-wasm` has `publish = false`. Keep the workspace version, the internal path
+The twenty-three crates listed in `scripts/crates.sh` are publishable on crates.io;
+`model-wasm` has `publish = false`. `model-mcp` inherits
+`publish = true` but is not in the list: it is not released to crates.io yet. Keep the workspace version, the internal path
 dependency versions in `[workspace.dependencies]`, `CHANGELOG.md` and the
 version references in `README.md` and `docs/` in sync. The facade is
 `model-factory` because `model` is taken on crates.io.
@@ -200,5 +257,5 @@ checks that the tag matches `Cargo.toml`, publishes every crate with
 a GitHub Release whose notes come from `scripts/release-notes.sh`.
 
 The repository needs a `CARGO_REGISTRY_TOKEN` secret with publish rights on all
-twenty crates. Local equivalent: `./scripts/publish.sh`. Re-running a tag fails:
+twenty-three crates. Local equivalent: `./scripts/publish.sh`. Re-running a tag fails:
 crates.io versions are immutable.

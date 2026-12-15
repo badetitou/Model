@@ -161,6 +161,46 @@ struct ExportGraphArgs {
     top: Option<usize>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct DiffArgs {
+    /// Path of the saved base model (binary or JSON): the state before.
+    base: String,
+    /// Maximum items per list (0 means no limit). Defaults to 100.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RefactoringsArgs {
+    /// Path of the saved base model (binary or JSON): the state before.
+    base: String,
+    /// Operator ids to run (see docs/refactoring-detection.md). Empty runs all.
+    op: Option<Vec<String>>,
+    /// `exact`, `likely` or `low`. Defaults to `low`.
+    min_confidence: Option<String>,
+    /// Maximum items per list (0 means no limit). Defaults to 100.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ApplyArgs {
+    /// Path of a saved base model (binary or JSON) to rewrite. Defaults to the loaded model.
+    base: Option<String>,
+    /// A `model.refactor/1` report (object, detected with limit 0 so that steps carry `edits`).
+    refactor: Option<serde_json::Value>,
+    /// Path of a saved model, the state after: refactorings are detected against the base. Used when `refactor` is absent.
+    after: Option<String>,
+    /// Step ids to apply (their dependencies must be included). Empty applies all.
+    steps: Option<Vec<String>>,
+    /// Also return the impact (callers and callees) of the touched entities.
+    impact: Option<bool>,
+    /// Maximum depth of the impact (0 or absent: unbounded).
+    depth: Option<usize>,
+    /// Maximum reached entities in the impact (0 means all). Defaults to 50.
+    limit: Option<usize>,
+    /// Replace the loaded model by the rewritten one (default false: what-if only).
+    replace_loaded: Option<bool>,
+}
+
 #[derive(Clone)]
 struct ModelMcp {
     state: State,
@@ -360,6 +400,77 @@ impl ModelMcp {
     }
 
     #[tool(
+        description = "Structural diff (model.diff/1) of the saved model at `base` (before) against the loaded model (after): added, removed, changed, moved and renamed entities and relations."
+    )]
+    fn model_diff(
+        &self,
+        Parameters(args): Parameters<DiffArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let value = self
+            .state
+            .diff(Path::new(&args.base), args.limit.unwrap_or(100))
+            .map_err(to_err)?;
+        json_result(&value)
+    }
+
+    #[tool(
+        description = "Detect refactorings (model.refactor/1: renames, moves, extractions...) between the saved model at `base` (before) and the loaded model (after). Options: op, min_confidence, limit."
+    )]
+    fn model_refactorings(
+        &self,
+        Parameters(args): Parameters<RefactoringsArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let ops = args.op.unwrap_or_default();
+        let options = model_cli::api::RefactoringOptions {
+            ops: &ops,
+            min_confidence: args.min_confidence.as_deref(),
+            limit: args.limit.unwrap_or(100),
+        };
+        let value = self
+            .state
+            .refactorings(Path::new(&args.base), &options)
+            .map_err(to_err)?;
+        json_result(&value)
+    }
+
+    #[tool(
+        description = "What-if: apply refactoring steps (from a model.refactor/1 `refactor` report, or detected against an `after` model) to `base` (default: the loaded model) and return the rewritten model's counts and touched entities, plus their impact with `impact`. The loaded model is replaced only with replace_loaded=true."
+    )]
+    fn model_apply(
+        &self,
+        Parameters(args): Parameters<ApplyArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let base = args.base.as_deref().map(Path::new);
+        let after = args.after.as_deref().map(Path::new);
+        let source = match (args.refactor, after) {
+            (Some(doc), _) => service::ApplyFrom::Document(doc),
+            (None, Some(path)) => service::ApplyFrom::After(path),
+            (None, None) => {
+                return Err(rmcp::ErrorData::invalid_params(
+                    "give `refactor` (a model.refactor/1 report) or `after` (a saved model)",
+                    None,
+                ));
+            }
+        };
+        let steps = args.steps.unwrap_or_default();
+        let request = service::ApplyRequest {
+            base,
+            source,
+            steps: &steps,
+            impact: args
+                .impact
+                .unwrap_or(false)
+                .then_some(service::ApplyImpact {
+                    depth: args.depth.filter(|&d| d > 0),
+                    limit: args.limit.unwrap_or(50),
+                }),
+            replace_loaded: args.replace_loaded.unwrap_or(false),
+        };
+        let value = self.state.apply(&request).map_err(to_err)?;
+        json_result(&value)
+    }
+
+    #[tool(
         description = "Reload the model from disk or rebuild from the configured source root (swaps it in memory). Call after editing code when a root is configured."
     )]
     fn model_rebuild(&self) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -368,7 +479,7 @@ impl ModelMcp {
     }
 }
 #[tool_handler(
-    instructions = "Use model_query/model_context/model_impact/model_analysis against the in-memory code model, plus model_path/model_explain/model_communities/model_god_nodes for graph exploration and model_export_graph to write a data-only snapshot (projection.json + REPORT.md, no visualization). Call model_status first if unsure whether a model is loaded. Rebuild with model_rebuild after code changes (only if started with --root)."
+    instructions = "Use model_query/model_context/model_impact/model_analysis against the in-memory code model, plus model_path/model_explain/model_communities/model_god_nodes for graph exploration and model_export_graph to write a data-only snapshot (projection.json + REPORT.md, no visualization), and model_diff/model_refactorings to compare a saved base model (`base`) with the loaded one, model_apply for a what-if application of detected refactoring steps. Call model_status first if unsure whether a model is loaded. Rebuild with model_rebuild after code changes (only if started with --root)."
 )]
 impl ServerHandler for ModelMcp {}
 

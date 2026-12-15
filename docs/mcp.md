@@ -58,6 +58,9 @@ The server exposes tools (names as registered by the server):
 | `model_explain` | One entity's incoming/outgoing relations grouped by kind, with occurrence sites (`file:line`). |
 | `model_communities` | Detected communities (groups of related entities) with sizes and cohesion. |
 | `model_god_nodes` | Most connected entities by total degree, with in/out counts and `file:line`. |
+| `model_diff` | `model.diff/1` of the saved model at `base` (before, binary or JSON) against the loaded model (after); `limit`. |
+| `model_refactorings` | `model.refactor/1`: refactorings between the saved model at `base` and the loaded model; `op`, `min_confidence` (`exact`/`likely`/`low`), `limit`. Bundled profiles. Both models should carry fingerprints for tier 2 operators (`model build --fingerprints`). |
+| `model_apply` | What-if (design §6.4): applies refactoring steps to `base` (a saved model; default the loaded one) and returns the rewritten model's counts, the ids applied and the touched entity keys. Steps come from `refactor` (a `model.refactor/1` object detected with `limit` 0, so steps carry `edits`) or from `after` (a saved model: refactorings are detected against `base` with the bundled profiles). `steps` selects step ids (their dependencies must be included; default all); `impact` (with `depth`, `limit`) adds the impact of the touched entities; the loaded model is replaced only with `replace_loaded: true`. |
 | `model_export_graph` | Write `projection.json` and `REPORT.md` under a directory (data only, no visualization). |
 | `model_rebuild` | Reload JSON from disk or rebuild from `--root` if configured, then swap the model in memory. |
 

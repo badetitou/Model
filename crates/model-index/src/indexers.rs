@@ -7,6 +7,10 @@ pub const SCIP_JAVA_VERSION: &str = "0.14.2";
 pub const SCIP_TS_VERSION: &str = "0.6.2";
 pub const DEFAULT_NODE_HEAP_MB: u64 = 8192;
 
+/// Main class of the `scip-java` artifact: it declares none, so `cs launch`
+/// needs `-M` (otherwise `NoMainClassFound` and a silent fallback).
+const SCIP_JAVA_MAIN: &str = "org.scip_code.scip_java.ScipJava";
+
 pub struct Indexer {
     /// As `model-detect`'s `LanguageSpec::scip_indexer`.
     pub name: &'static str,
@@ -16,6 +20,9 @@ pub struct Indexer {
     pub languages: &'static [&'static str],
     command: fn(&Path, &str) -> Option<Command>,
     hint: fn(&Path) -> Option<String>,
+    /// It cannot index a project whose path contains whitespace (scip-java's
+    /// `javac` wrapper splits paths at spaces); checked before running.
+    pub space_free_path: bool,
 }
 
 impl std::fmt::Debug for Indexer {
@@ -77,13 +84,52 @@ fn java_command(_: &Path, output: &str) -> Option<Command> {
         p.is_file().then_some(p)
     })?;
     let mut c = Command::new(cs);
-    c.arg("launch")
-        .arg(format!("org.scip-code:scip-java:{SCIP_JAVA_VERSION}"))
-        .args(["--", "index", "--output", output]);
+    c.args(cs_launch_args(SCIP_JAVA_VERSION, output));
     Some(c)
 }
 
+/// `cs launch` arguments when `scip-java` is not installed.
+fn cs_launch_args(version: &str, output: &str) -> Vec<String> {
+    vec![
+        "launch".into(),
+        format!("org.scip-code:scip-java:{version}"),
+        "-M".into(),
+        SCIP_JAVA_MAIN.into(),
+        "--".into(),
+        "index".into(),
+        "--output".into(),
+        output.into(),
+    ]
+}
+
+/// Drops an inherited `JAVA_HOME` that no longer names a JDK (a Homebrew
+/// upgrade removes the version it pointed at): Maven's wrapper then uses
+/// `java` from `PATH` instead of failing with "JAVA_HOME is not defined
+/// correctly", and the indexer has a chance to run. Returns the warning to
+/// report. A `JAVA_HOME` set on `cmd` itself is left alone.
+pub(crate) fn sanitize_java_home(cmd: &mut Command) -> Option<String> {
+    sanitize_java_home_at(cmd, std::env::var_os("JAVA_HOME").as_deref())
+}
+
+fn sanitize_java_home_at(cmd: &mut Command, home: Option<&std::ffi::OsStr>) -> Option<String> {
+    let home = Path::new(home?);
+    let chosen = cmd.get_envs().any(|(k, v)| k == "JAVA_HOME" && v.is_some());
+    if chosen || home.join("bin").join("java").is_file() {
+        return None;
+    }
+    cmd.env_remove("JAVA_HOME");
+    Some(format!(
+        "JAVA_HOME={} has no bin/java (removed JDK?); ignored for the indexer, which uses `java` from PATH",
+        home.display()
+    ))
+}
+
 fn java_hint(root: &Path) -> Option<String> {
+    if root.to_string_lossy().contains(char::is_whitespace) {
+        return Some(
+            "scip-java's javac wrapper splits paths at whitespace: move the project to a path without spaces, or index a copy of it".into(),
+        );
+    }
     let has = |n: &str| root.join(n).is_file();
     if has("pom.xml") {
         return Some("Maven project: check ~/.m2/settings.xml (unreachable repository?) and try `mvn -q compile` in the project".into());
@@ -218,6 +264,7 @@ static INDEXERS: &[Indexer] = &[
         languages: &["java", "kotlin", "scala"],
         command: java_command,
         hint: java_hint,
+        space_free_path: true,
     },
     Indexer {
         name: "scip-typescript",
@@ -225,6 +272,7 @@ static INDEXERS: &[Indexer] = &[
         languages: &["typescript", "javascript"],
         command: ts_command,
         hint: no_hint,
+        space_free_path: false,
     },
     Indexer {
         name: "scip-python",
@@ -232,6 +280,7 @@ static INDEXERS: &[Indexer] = &[
         languages: &["python"],
         command: python_command,
         hint: no_hint,
+        space_free_path: false,
     },
     Indexer {
         name: "scip-go",
@@ -239,6 +288,7 @@ static INDEXERS: &[Indexer] = &[
         languages: &["go"],
         command: go_command,
         hint: no_hint,
+        space_free_path: false,
     },
     Indexer {
         name: "rust-analyzer",
@@ -246,6 +296,7 @@ static INDEXERS: &[Indexer] = &[
         languages: &["rust"],
         command: rust_command,
         hint: no_hint,
+        space_free_path: false,
     },
 ];
 
@@ -286,6 +337,8 @@ mod tests {
 
     #[test]
     fn java_hints() {
+        let d = dir("with space", &["pom.xml"]);
+        assert!(java_hint(&d).unwrap().contains("without spaces"));
         let d = dir("mvn", &["pom.xml"]);
         let h = java_hint(&d).unwrap();
         assert!(
@@ -298,6 +351,28 @@ mod tests {
         let d = dir("gn", &["settings.gradle.kts"]);
         assert!(java_hint(&d).unwrap().contains("`gradle help`"));
         assert!(java_hint(&dir("none", &[])).is_none());
+    }
+
+    #[test]
+    fn cs_launch_names_the_main_class() {
+        let args = cs_launch_args(SCIP_JAVA_VERSION, "index.scip");
+        assert_eq!(args[0], "launch");
+        let main = args.iter().position(|a| a == "-M").expect("no -M");
+        assert_eq!(args[main + 1], SCIP_JAVA_MAIN);
+        assert_eq!(args[args.len() - 2..], ["--output", "index.scip"]);
+    }
+
+    #[test]
+    fn stale_java_home_is_dropped_and_a_real_one_kept() {
+        let mut c = Command::new("true");
+        let missing = std::ffi::OsStr::new("/nonexistent/jdk-23");
+        let w = sanitize_java_home_at(&mut c, Some(missing)).expect("no warning");
+        assert!(w.contains("/nonexistent/jdk-23"), "{w}");
+
+        let d = dir("jh", &["bin/java"]);
+        let mut c = Command::new("true");
+        assert_eq!(sanitize_java_home_at(&mut c, Some(d.as_os_str())), None);
+        assert_eq!(sanitize_java_home_at(&mut c, None), None);
     }
 
     #[test]

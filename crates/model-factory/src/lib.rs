@@ -15,9 +15,8 @@
 mod error;
 mod incremental;
 pub use error::{Error, Result};
-pub use incremental::{
-    EntityChanges, FileChanges, IncrementalBuild, ModelChanges, RelationChange, Update,
-};
+pub use incremental::{FileChanges, IncrementalBuild, Update};
+pub use model_diff::keyed::{EntityChanges, ModelChanges, RelationChange};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -85,6 +84,11 @@ pub struct BuildOptions {
     /// unbounded. See `ExtractOptions::match_limit`: `Some(1024)` keeps
     /// very deep expressions (the OpenJDK's tests) from going quadratic.
     pub match_limit: Option<u32>,
+    /// Opt-in body fingerprints (`src.fp`, `src.fpn`, `src.sim`,
+    /// `src.tokens`) on types and callables read by tree-sitter, the
+    /// Pharo frontend or the Rust frontend (from the SCIP definitions' ranges). Off by default: models are then unchanged. Fragments
+    /// cached with and without fingerprints are kept apart.
+    pub fingerprints: bool,
 }
 
 impl Default for BuildOptions {
@@ -99,6 +103,7 @@ impl Default for BuildOptions {
             scope: None,
             syntactic_relations: true,
             match_limit: None,
+            fingerprints: false,
         }
     }
 }
@@ -279,6 +284,15 @@ pub fn default_model() -> Model {
     lang_typescript::declare_kinds(&mut b);
     lang_rust::declare_kinds(&mut b);
     b.build()
+}
+
+/// Every bundled refactoring-detection profile as `(language id, JSON)`:
+/// tree-sitter's languages and Pharo. A convenience only; clients that link
+/// fewer languages collect the ones of the crates they use.
+pub fn refactor_profiles() -> Vec<(&'static str, &'static str)> {
+    let mut all = treesitter::refactor_profiles().to_vec();
+    all.push(("pharo", lang_pharo::REFACTOR_PROFILE));
+    all
 }
 
 pub fn build(root: &Path, opts: &BuildOptions, progress: &dyn Fn(Progress)) -> Result<Build> {
@@ -544,6 +558,7 @@ fn build_inner(
             relations: !with_index && opts.syntactic_relations,
             languages: Some(langs.clone()),
             match_limit: opts.match_limit,
+            fingerprints: opts.fingerprints,
         };
         let files = || listed.iter().filter(|f| in_scope(opts.scope.as_deref(), f));
         let (mut st, load) = match memory.as_deref_mut() {
@@ -569,7 +584,14 @@ fn build_inner(
         .iter()
         .any(|l| l.language.as_str() == "pharo")
     {
-        Some(lang_pharo::extract(&mut b, root, &mut warnings)?)
+        Some(lang_pharo::extract_with(
+            &mut b,
+            root,
+            &lang_pharo::PharoOptions {
+                fingerprints: opts.fingerprints,
+            },
+            &mut warnings,
+        )?)
     } else {
         None
     };
@@ -614,6 +636,16 @@ fn build_inner(
             // names (`impl` blocks, trait implementations and overrides).
             rust.get_or_insert_with(lang_rust::RustStats::default)
                 .merge(lang_rust::enrich(&mut b, &idx));
+            if opts.fingerprints {
+                match memory.as_deref_mut() {
+                    Some(state) => {
+                        state.fingerprint_rust(&mut b, &idx, root)?;
+                    }
+                    None => {
+                        lang_rust::fingerprint(&mut b, &idx, root);
+                    }
+                }
+            }
         }
         reports.push(IndexReport {
             root: job.root,

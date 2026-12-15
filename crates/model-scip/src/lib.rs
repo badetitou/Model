@@ -42,10 +42,54 @@ pub struct ScipIndex {
     ids: HashMap<Arc<str>, SymbolId>,
 }
 
+/// How a document's columns count (SCIP `Document.position_encoding`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PositionEncoding {
+    /// Not stated (older indexers). Consumers of this crate use the columns as
+    /// they are, which is right for UTF-8 emitters such as rust-analyzer.
+    #[default]
+    Unspecified,
+    /// UTF-8 code units: byte columns, as tree-sitter's.
+    Utf8,
+    Utf16,
+    Utf32,
+}
+
+impl PositionEncoding {
+    fn of_wire(v: u64) -> Self {
+        match v {
+            1 => PositionEncoding::Utf8,
+            2 => PositionEncoding::Utf16,
+            3 => PositionEncoding::Utf32,
+            _ => PositionEncoding::Unspecified,
+        }
+    }
+
+    /// Byte offset in `line` of the column `col` counted in this encoding
+    /// (columns past the end clamp to the line length).
+    pub fn byte_col(self, line: &str, col: u32) -> u32 {
+        let units = |c: char| match self {
+            PositionEncoding::Utf16 => c.len_utf16(),
+            PositionEncoding::Utf32 => 1,
+            PositionEncoding::Utf8 | PositionEncoding::Unspecified => c.len_utf8(),
+        };
+        let mut seen = 0usize;
+        for (byte, c) in line.char_indices() {
+            if seen >= col as usize {
+                return byte as u32;
+            }
+            seen += units(c);
+        }
+        line.len() as u32
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScipDocument {
     pub relative_path: String,
     pub language: String,
+    /// What the columns of this document's ranges count.
+    pub encoding: PositionEncoding,
     pub definitions: Vec<Definition>,
     pub references: Vec<Reference>,
 }
@@ -322,6 +366,7 @@ enum Occ {
 struct DecodedDocument {
     relative_path: String,
     language: String,
+    encoding: PositionEncoding,
     names: Vec<String>,
     occurrences: Vec<Occ>,
     infos: Vec<types::SymbolInformation>,
@@ -330,6 +375,7 @@ struct DecodedDocument {
 fn decode_document(raw: &[u8]) -> anyhow::Result<DecodedDocument> {
     let mut relative_path = String::new();
     let mut language = String::new();
+    let mut encoding = PositionEncoding::Unspecified;
     let mut local: HashMap<&str, u32> = HashMap::new();
     let mut names: Vec<&str> = Vec::new();
     let mut occurrences = Vec::new();
@@ -367,12 +413,14 @@ fn decode_document(raw: &[u8]) -> anyhow::Result<DecodedDocument> {
                     .context("invalid SCIP protobuf")?,
             ),
             (4, 2) => language = w.string()?.to_owned(),
+            (6, 0) => encoding = PositionEncoding::of_wire(w.varint()?),
             _ => w.skip(wire)?,
         }
     }
     Ok(DecodedDocument {
         relative_path,
         language,
+        encoding,
         names: names.into_iter().map(String::from).collect(),
         occurrences,
         infos,
@@ -570,6 +618,7 @@ fn decode_batch(batch: &mut Vec<Vec<u8>>, out: &mut ScipIndex) -> anyhow::Result
         let mut doc = ScipDocument {
             relative_path: d.relative_path,
             language: d.language,
+            encoding: d.encoding,
             ..ScipDocument::default()
         };
         for o in d.occurrences {
@@ -787,6 +836,47 @@ mod tests {
         assert_eq!(d.references.len(), 1);
         assert_eq!(d.references[0].range, Range::new(2, 3, 4, 5));
         assert!(d.references[0].read);
+    }
+
+    #[test]
+    fn position_encoding_is_read_and_converts_columns() {
+        use scip::types::PositionEncoding as Wire;
+        for (wire, want) in [
+            (
+                Wire::UnspecifiedPositionEncoding,
+                PositionEncoding::Unspecified,
+            ),
+            (
+                Wire::UTF8CodeUnitOffsetFromLineStart,
+                PositionEncoding::Utf8,
+            ),
+            (
+                Wire::UTF16CodeUnitOffsetFromLineStart,
+                PositionEncoding::Utf16,
+            ),
+            (
+                Wire::UTF32CodeUnitOffsetFromLineStart,
+                PositionEncoding::Utf32,
+            ),
+        ] {
+            let mut d = Document::new();
+            d.relative_path = "a.rs".into();
+            d.position_encoding = wire.into();
+            d.occurrences.push(occ(JAVA, vec![1, 1, 9], 0));
+            let mut idx = Index::new();
+            idx.documents.push(d);
+            let m = from_bytes(&idx.write_to_bytes().unwrap()).unwrap();
+            assert_eq!(m.documents[0].encoding, want);
+        }
+        // "é" is 2 bytes, 1 UTF-16 unit, 1 scalar; "😀" is 4 bytes, 2 UTF-16 units, 1 scalar.
+        let line = "é😀x";
+        assert_eq!(PositionEncoding::Utf8.byte_col(line, 6), 6);
+        assert_eq!(PositionEncoding::Utf16.byte_col(line, 3), 6);
+        assert_eq!(PositionEncoding::Utf32.byte_col(line, 2), 6);
+        assert_eq!(
+            PositionEncoding::Utf16.byte_col(line, 99),
+            line.len() as u32
+        );
     }
 
     #[test]
