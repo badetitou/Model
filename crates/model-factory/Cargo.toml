@@ -30,6 +30,8 @@ thiserror.workspace = true
 serde_json.workspace = true
 ignore.workspace = true
 
+# Path only, no version: cargo drops it on publish (see scripts/crates.sh).
 [dev-dependencies]
+model-refactor = { path = "../model-refactor" }
 protobuf.workspace = true
 scip.workspace = true

@@ -112,7 +112,7 @@ Structure (`../Structure`), its first client.
   registry (command per output file, hints), `cache.rs` (`DocumentCache`,
   `FragmentCache`, git-blob keyed), `git.rs`. Port of Structure's `pipeline/{indexer,process,progress,scip_cache}`.
 - `crates/model-factory` (crate `model-factory`) — typed `Error` with stable `code()` (also
-  `ScipError` in model-scip); `IncrementalBuild`: `update` (mtime/size pre-check),
+  `ScipError` in model-scip); `IncrementalBuild`: `update` (mtime/size pre-check), `model_with_overrides` (what-if model with files replaced/absent, clone of the state, stale SCIP docs dropped),
   `update_paths` (no walk), persistent fragments via `fragment_cache_dir`, Rust fingerprints
   lexed once per content through the snapshot (`BuildState::fingerprint_rust`);
   `examples/incremental_bench.rs` (scratch copies only). Facade `build(root, opts, progress)`: detect → one index

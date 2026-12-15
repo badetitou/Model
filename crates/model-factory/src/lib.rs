@@ -15,7 +15,7 @@
 mod error;
 mod incremental;
 pub use error::{Error, Result};
-pub use incremental::{FileChanges, IncrementalBuild, Update};
+pub use incremental::{FileChanges, IncrementalBuild, Overridden, OverrideReport, Update};
 pub use model_diff::keyed::{EntityChanges, ModelChanges, RelationChange};
 
 use std::collections::BTreeSet;
@@ -481,6 +481,10 @@ fn build_inner(
             }
         }
         if let Some((idx, origin)) = got {
+            let idx = match memory.as_deref_mut() {
+                Some(state) => state.drop_stale_documents(idx),
+                None => idx,
+            };
             indexes.push((job, idx, origin));
         }
     }
@@ -523,6 +527,10 @@ fn build_inner(
             },
         )?
     };
+    let listed = match memory.as_deref() {
+        Some(state) if !grammar_langs.is_empty() => state.overlay_listing(listed),
+        _ => listed,
+    };
     // The Java enricher reads and parses the sources again: that needs no
     // builder, so it runs while extraction, composition and linking (mostly
     // one thread) build the model, and is applied after linking.
@@ -542,6 +550,10 @@ fn build_inner(
         let (root, listed) = (root.to_path_buf(), listed.clone());
         std::thread::spawn(move || lang_java::prepare_files(&root, &listed))
     });
+    let supplied: BTreeSet<String> = memory
+        .as_deref()
+        .map(|s| s.supplied_paths())
+        .unwrap_or_default();
     let mut fragments = LoadStats::default();
     let mut b = ModelBuilder::new();
     let mut extracted = Vec::new();
@@ -560,7 +572,13 @@ fn build_inner(
             match_limit: opts.match_limit,
             fingerprints: opts.fingerprints,
         };
-        let files = || listed.iter().filter(|f| in_scope(opts.scope.as_deref(), f));
+        // Overridden files of an indexed language: their SCIP facts are stale,
+        // tree-sitter reads them below with relations.
+        let files = || {
+            listed.iter().filter(|f| {
+                in_scope(opts.scope.as_deref(), f) && !(with_index && supplied.contains(f.as_str()))
+            })
+        };
         let (mut st, load) = match memory.as_deref_mut() {
             Some(state) => state.extract(&mut b, root, &eo, files())?,
             None => {
@@ -575,6 +593,42 @@ fn build_inner(
         fragments.unreadable += load.unreadable;
         st.unreadable = load.unreadable;
         extracted.push((langs, !with_index, st));
+    }
+    if memory.as_deref().is_some_and(|s| s.has_overrides()) {
+        let langs: Vec<String> = grammar_langs
+            .iter()
+            .cloned()
+            .chain(
+                detection
+                    .languages
+                    .iter()
+                    .map(|l| l.language.as_str())
+                    .filter(|l| has_grammar(l) && indexed.contains(l))
+                    .map(String::from),
+            )
+            .filter(|l| indexed.contains(l.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if let (false, Some(state)) = (langs.is_empty(), memory.as_deref_mut()) {
+            let eo = ExtractOptions {
+                relations: opts.syntactic_relations,
+                languages: Some(langs.clone()),
+                match_limit: opts.match_limit,
+                fingerprints: opts.fingerprints,
+            };
+            let own: Vec<String> = listed
+                .iter()
+                .filter(|f| in_scope(opts.scope.as_deref(), f) && state.overrides(f))
+                .cloned()
+                .collect();
+            let (mut st, load) = state.extract(&mut b, root, &eo, own.iter())?;
+            fragments.reused += load.reused;
+            fragments.extracted += load.extracted;
+            fragments.unreadable += load.unreadable;
+            st.unreadable = load.unreadable;
+            extracted.push((langs, true, st));
+        }
     }
 
     // Pharo has neither a grammar nor an indexer: its frontend feeds the same

@@ -1123,6 +1123,7 @@ dependencies = [
  "model-lang-rust",
  "model-lang-typescript",
  "model-link",
+ "model-refactor",
  "model-scip",
  "model-treesitter",
  "protobuf",

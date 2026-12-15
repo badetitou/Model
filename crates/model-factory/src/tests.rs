@@ -1361,3 +1361,168 @@ fn refactor_profiles_collects_every_bundled_language() {
         assert_eq!(value["language"], language);
     }
 }
+
+const OV_S: &str = "export class S {\n  load() { return 1; }\n  get() { return 2; }\n}\n";
+const OV_OTHER: &str = "export class Other {\n  run() { return 3; }\n}\n";
+
+fn override_opts() -> BuildOptions {
+    BuildOptions {
+        fingerprints: true,
+        ..plain()
+    }
+}
+
+fn keys(m: &crate::Model) -> Vec<String> {
+    let mut k: Vec<String> = m.entities().map(|e| e.key().to_string()).collect();
+    k.sort();
+    k
+}
+
+fn override_fixture(tag: &str) -> (PathBuf, crate::IncrementalBuild) {
+    let head = OV_S.replace("class S", "class T");
+    let root = tree(tag, &[("src/s.ts", &head), ("src/other.ts", OV_OTHER)]);
+    let inc = crate::IncrementalBuild::new(&root, override_opts(), &|_| {}).unwrap();
+    (root, inc)
+}
+
+#[test]
+fn no_overrides_gives_the_same_model() {
+    let (_root, inc) = override_fixture("ov-none");
+    let o = inc.model_with_overrides(&[], &|_| {}).unwrap();
+    assert!(model_diff::keyed::changes(inc.model(), &o.model).is_empty());
+    assert!(o.report.reparsed.is_empty() && o.report.removed.is_empty());
+    assert_eq!(o.report.fragments.extracted, 0);
+}
+
+#[test]
+fn overriding_a_file_changes_only_its_entities_and_leaves_the_build_alone() {
+    let (_root, inc) = override_fixture("ov-rename");
+    let before_keys = keys(inc.model());
+    let o = inc
+        .model_with_overrides(
+            &[(PathBuf::from("src/s.ts"), Some(OV_S.as_bytes().to_vec()))],
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(o.report.reparsed, ["src/s.ts"]);
+    assert_eq!(o.report.fragments.extracted, 1);
+    let changes = model_diff::keyed::changes(inc.model(), &o.model);
+    let moved: Vec<&String> = changes
+        .entities
+        .added
+        .iter()
+        .chain(&changes.entities.removed)
+        .collect();
+    assert!(!moved.is_empty());
+    assert!(moved.iter().all(|k| k.contains("s.ts")), "{moved:?}");
+    assert!(
+        keys(&o.model)
+            .iter()
+            .any(|k| k.contains("S#") && k.contains("s.ts"))
+    );
+    assert!(keys(&o.model).iter().any(|k| k.contains("Other")));
+    assert_eq!(keys(inc.model()), before_keys, "the build is unchanged");
+    // Deterministic.
+    let again = inc
+        .model_with_overrides(
+            &[(PathBuf::from("src/s.ts"), Some(OV_S.as_bytes().to_vec()))],
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(keys(&again.model), keys(&o.model));
+}
+
+#[test]
+fn removed_and_added_files() {
+    let (root, inc) = override_fixture("ov-add-remove");
+    let o = inc
+        .model_with_overrides(
+            &[
+                (PathBuf::from("src/other.ts"), None),
+                (
+                    PathBuf::from("src/new.ts"),
+                    Some(b"export class Fresh {}\n".to_vec()),
+                ),
+            ],
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(o.report.removed, ["src/other.ts"]);
+    assert_eq!(o.report.reparsed, ["src/new.ts"]);
+    let k = keys(&o.model);
+    assert!(!k.iter().any(|k| k.contains("Other")), "{k:?}");
+    assert!(k.iter().any(|k| k.contains("Fresh")), "{k:?}");
+    assert!(!root.join("src/new.ts").exists());
+    assert!(keys(inc.model()).iter().any(|k| k.contains("Other")));
+}
+
+#[test]
+fn overrides_outside_the_root_are_typed_errors() {
+    let (_root, inc) = override_fixture("ov-invalid");
+    for bad in ["../x.ts", "/abs/x.ts", ""] {
+        let e = inc
+            .model_with_overrides(&[(PathBuf::from(bad), None)], &|_| {})
+            .err()
+            .expect("error");
+        assert_eq!(e.code(), "factory.invalid_path", "{bad}");
+    }
+}
+
+#[test]
+fn a_stale_scip_document_of_an_overridden_file_is_dropped() {
+    let root = tree(
+        "ov-scip",
+        &[
+            ("pom.xml", ""),
+            ("A.java", "class A { void go() {} }"),
+            ("B.java", "class B {}"),
+            (".gitignore", "*.scip\n"),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    let sym = |s: &str| format!("semanticdb maven m 1 app/{s}");
+    write_index(
+        &root,
+        vec![
+            ("A.java", vec![occ(&sym("A#"), vec![0, 6, 7], 1)]),
+            ("B.java", vec![occ(&sym("B#"), vec![0, 6, 7], 1)]),
+        ],
+    );
+    let inc = crate::IncrementalBuild::new(&root, offline(), &|_| {}).unwrap();
+    assert_eq!(inc.build().indexes.len(), 1);
+    let o = inc
+        .model_with_overrides(
+            &[(
+                PathBuf::from("A.java"),
+                Some(b"class A { void stop() {} }".to_vec()),
+            )],
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(o.report.scip_dropped, ["A.java"]);
+    assert!(keys(&o.model).iter().any(|k| k.contains("stop")));
+    assert!(keys(&o.model).iter().any(|k| k.contains('B')));
+}
+
+#[test]
+fn refactoring_detection_between_the_overridden_base_and_the_head_finds_the_rename() {
+    let (_root, inc) = override_fixture("ov-refactor");
+    let base = inc
+        .model_with_overrides(
+            &[(PathBuf::from("src/s.ts"), Some(OV_S.as_bytes().to_vec()))],
+            &|_| {},
+        )
+        .unwrap();
+    let sources = crate::refactor_profiles();
+    let refs: Vec<&str> = sources.iter().map(|(_, j)| *j).collect();
+    let engine = model_refactor::Engine::new(
+        model_refactor::Profiles::from_json_strs(&refs).expect("profiles"),
+    );
+    let report = engine.run(&base.model, inc.model());
+    let ops: Vec<String> = report
+        .steps
+        .iter()
+        .map(|s| s.operator.0.to_string())
+        .collect();
+    assert_eq!(ops, ["rename"], "{}", report.to_json(0));
+}
