@@ -45,8 +45,15 @@ impl ModelBuilder {
     /// result frozen again.
     pub fn from_model(model: &Model) -> Self {
         let mut b = ModelBuilder::new();
-        for (_, k) in model.metamodel().iter().skip(EntityKind::ALL.len()) {
-            let id = b.define_kind(&k.name, k.archetype, k.traits, k.fm3.as_deref());
+        for (i, (_, k)) in model.metamodel().iter().enumerate() {
+            let id = if i < EntityKind::ALL.len() {
+                // The archetypes' default kinds exist: carry their facts over.
+                let id = KindId::of(k.archetype);
+                b.set_kind_traits(id, k.traits);
+                id
+            } else {
+                b.define_kind(&k.name, k.archetype, k.traits, k.fm3.as_deref())
+            };
             b.set_kind_concept(id, k.graphql_type.as_deref(), k.graphql_root.as_deref());
         }
         for e in model.entities() {
@@ -72,8 +79,16 @@ impl ModelBuilder {
             if r.sites().is_empty() {
                 b.relate(r.kind(), r.from().id(), r.to().id(), r.provenance());
             }
-            for &site in r.sites() {
-                b.occurrence(r.kind(), r.from().id(), r.to().id(), r.provenance(), site);
+            for (i, &site) in r.sites().iter().enumerate() {
+                let flags = r.site_flags().get(i).copied().unwrap_or_default();
+                b.occurrence_flagged(
+                    r.kind(),
+                    r.from().id(),
+                    r.to().id(),
+                    r.provenance(),
+                    site,
+                    flags,
+                );
             }
         }
         b
@@ -217,6 +232,12 @@ impl ModelBuilder {
 
     pub fn metamodel(&self) -> &Metamodel {
         &self.metamodel
+    }
+
+    /// Renames the entity; its key is unchanged (see [`Self::rekey`]).
+    pub fn set_name(&mut self, id: EntityId, name: &str) {
+        let name = self.strings.intern(name);
+        self.entities[id.index()].name = name;
     }
 
     pub fn set_parent(&mut self, id: EntityId, parent: Option<EntityId>) {

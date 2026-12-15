@@ -24,6 +24,22 @@ use tree_sitter::Query;
 
 pub use grammars::{Grammar, Namespaces, for_extension, grammars};
 
+/// The refactoring-detection profiles (`refactor/*.json`, one per language)
+/// of the grammars compiled in, as `(language id, JSON)`. Plain strings: the
+/// consumer (`model-refactor`) parses them; this crate does not depend on it.
+pub fn refactor_profiles() -> &'static [(&'static str, &'static str)] {
+    &[
+        #[cfg(feature = "java")]
+        ("java", include_str!("../refactor/java.json")),
+        #[cfg(feature = "typescript")]
+        ("typescript", include_str!("../refactor/typescript.json")),
+        #[cfg(feature = "python")]
+        ("python", include_str!("../refactor/python.json")),
+        #[cfg(feature = "rust")]
+        ("rust", include_str!("../refactor/rust.json")),
+    ]
+}
+
 /// Directories never worth parsing, even when not gitignored.
 const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", ".idea"];
 
@@ -42,6 +58,9 @@ pub struct ExtractOptions {
     /// the entities are the same and 215 of 3.5 million name-resolved
     /// relations, all in 18 such files, are lost.
     pub match_limit: Option<u32>,
+    /// Body fingerprints (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`) on
+    /// every type and callable; off by default (nothing changes then).
+    pub fingerprints: bool,
 }
 
 impl Default for ExtractOptions {
@@ -50,6 +69,7 @@ impl Default for ExtractOptions {
             relations: true,
             languages: None,
             match_limit: None,
+            fingerprints: false,
         }
     }
 }
@@ -120,6 +140,7 @@ fn fnv(s: &str) -> u64 {
 pub struct Extractor {
     compiled: Vec<Compiled>,
     match_limit: Option<u32>,
+    fingerprints: bool,
 }
 
 impl Extractor {
@@ -129,6 +150,7 @@ impl Extractor {
                 .map(compile)
                 .collect::<anyhow::Result<Vec<_>>>()?,
             match_limit: opts.match_limit,
+            fingerprints: opts.fingerprints,
         })
     }
 
@@ -147,15 +169,16 @@ impl Extractor {
 
     /// Cache tag of the fragments read for `path`: changes when the
     /// fragment layout, this crate's version, the grammar's query or the
-    /// match limit change, which are the inputs other than the file's path
+    /// match limit or fingerprints change, which are the inputs other than the file's path
     /// and content. `None` when no grammar reads `path`.
     pub fn tag(&self, path: &str) -> Option<String> {
         let g = self.compiled_for(path)?.grammar;
         let limit = self
             .match_limit
             .map_or_else(String::new, |l| format!("-m{l}"));
+        let fp = if self.fingerprints { "-fp" } else { "" };
         Some(format!(
-            "{}-f{}-{:08x}{limit}",
+            "{}-f{}-{:08x}{limit}{fp}",
             g.language,
             facts::FORMAT,
             fnv(&format!("{}\0{}", env!("CARGO_PKG_VERSION"), g.query)) as u32
@@ -168,7 +191,16 @@ impl Extractor {
         let Some(c) = self.compiled_for(path) else {
             return Ok(None);
         };
-        facts::read(path, src, c.grammar, &c.query, &c.roles, self.match_limit).map(Some)
+        facts::read(
+            path,
+            src,
+            c.grammar,
+            &c.query,
+            &c.roles,
+            self.match_limit,
+            self.fingerprints,
+        )
+        .map(Some)
     }
 }
 

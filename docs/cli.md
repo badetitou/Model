@@ -76,6 +76,7 @@ Common flags on `build`:
 | `--languages <lang>` | Limit to detected language ids (repeatable). |
 | `--index-command LANGUAGE=COMMAND` | Custom index command (also `MODEL_INDEX_COMMAND`). |
 | `--fragment-cache <dir>` | Per-file fragment cache directory. |
+| `--fingerprints` | Add body fingerprints (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`) to types and callables read by tree-sitter, the Pharo frontend or the Rust SCIP frontend (from the definitions' enclosing ranges, reading the sources). Off by default, so models are unchanged; needed by the content operators of `refactorings`. Cached fragments with and without fingerprints are kept apart. |
 | `--quiet` | Less progress on stderr. |
 | `--json` / `--pretty` | Machine-readable build summary. |
 
@@ -122,6 +123,75 @@ Propagation from one or more `--seed <key>` (repeatable). Options:
 optional `--kinds`, `--limit`. `code-metrics` reports LOC and cyclomatic
 complexity (model-wide, by file/language, and the `--limit` most complex
 entities).
+
+## Compare two models
+
+```sh
+cargo run -q -p model-cli -- diff before.json after.json --limit 100 --pretty
+cargo run -q -p model-cli -- build ../project --fingerprints --out before.bin
+cargo run -q -p model-cli -- refactorings before.bin after.bin --pretty
+```
+
+Both commands take two saved models (binary or JSON, like every command that
+reads a model) and print JSON. Entities are matched on normalised keys, so a
+version bump of the package does not show.
+
+### `diff`
+
+`model diff <before> <after> [--limit <n>] [--pretty]` prints `model.diff/1`:
+the entities matched by key (package and version ignored), what was added,
+removed, changed or only shifted, and the relations that differ. `--limit`
+caps each list (default 100; `0` means no limit).
+
+### `refactorings`
+
+`model refactorings <before> <after> [options]` prints `model.refactor/1`: the
+ordered refactoring steps (renames, moves, extractions, signature changes...)
+that explain the difference of the two models, the residual they do not
+explain, the coverage, and what was not looked for. The design is in
+[refactoring-detection.md](refactoring-detection.md); the language profiles it
+reads are described in [refactoring-profiles.md](refactoring-profiles.md); how
+to compare its output with RefactoringMiner is in
+[refactoring-evaluation.md](refactoring-evaluation.md).
+
+- `--limit <n>`: cap each list of the document (default 100; `0` means no limit).
+- `--pretty`: indent the JSON.
+- `--op <id>`: run only this operator (repeatable); an unknown id is an error.
+- `--min-confidence exact|likely|low`: drop candidates below this confidence (default `low`).
+- `--profiles <file.json>`: use these language profiles instead of the bundled ones (repeatable; a later profile of the same language replaces an earlier one). An invalid profile, including an unknown field, is an error.
+
+Build both models with `build --fingerprints`: without body fingerprints the
+content operators (extract, inline, pull up...) find nothing and the report
+says so in `not_looked_for`. The same language must be built the same way on
+both sides.
+
+### `apply`
+
+`model apply <before> <refactor.json|after> --out <file> [options]` is the
+what-if: it replays refactoring steps on the `before` model and writes the
+rewritten model (binary, or JSON for `*.json`/`-`), so `impact`, `query` or
+`analysis` can show what the refactoring changes. The second argument is
+either a `model.refactor/1` document saved from `model refactorings --limit 0`
+(a document cut by `--limit` is an error: it lists only some steps) or the
+`after` model, in which case detection runs first.
+
+- `--out <model.bin|model.json|->`: required; replaced atomically. The JSON
+  summary (`applied` step ids, counts, `output`) goes to stdout, or to stderr
+  when the model itself goes to stdout.
+- `--step <id>`: apply only this step (repeatable; default all, in report
+  order). A step whose `depends_on` steps are not selected is an error, as is
+  an unknown id.
+- `--format json|binary`, `--profiles <file.json>` (detection only), `--pretty`.
+
+```sh
+cargo run -q -p model-cli -- refactorings before.bin after.bin --limit 0 > refactor.json
+cargo run -q -p model-cli -- apply before.bin refactor.json --out applied.bin
+cargo run -q -p model-cli -- diff applied.bin after.bin   # empty when all steps are applied
+```
+
+Applying every step of a detected pure rename or move gives a model whose
+keyed diff against `after` is empty. Application is by key: it does not
+rewrite relation sites or ranges the refactoring changes in the source.
 
 ## Graph analyses
 

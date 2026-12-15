@@ -2,8 +2,107 @@
 
 ## Unreleased
 
+### Fixed (review pass)
+
+- `ModelBuilder::from_model` keeps per-site flags (READ/WRITE) and the traits of the default kinds
+  (derived models of `model-session` lost them).
+- `model apply`: emptied containers are dropped in one pass (one copy instead of one per nesting
+  level). `SymbolKey::replace_prefix` removed (no caller).
+- Refactoring detection: a file the step rekeys is no longer removed and re-added (a file move with
+  extra added content left the target file in the residual); a file paired by shape alone also
+  compares member fingerprints (unrelated files sharing member names are `approximate`); `spans`
+  (folds) are only produced when the models carry fingerprints; overload matching in `model-diff`
+  also compares declared parameter types.
+- `model_refactor::Options::from_args` shared by the CLI, FFI and wasm; wasm/FFI refactoring
+  options accept `before_label` / `after_label`.
+- `model-refactor` dev-dependencies are path-only so the publish order holds. `rm_compare --pairs`
+  picks the longest matching directory; the RM harness lists exact steps it cannot judge
+  (`unjudged_exact_steps`).
+
 ### Added
 
+- What-if application in the clients (design §6.4, PR 9): `model_refactor::{StepEdits, select,
+  apply_selected, Applied}` (step selection with dependency checks, touched keys; the CLI's
+  `model apply` uses them); `model_cli::api::{apply, apply_summary, ApplySource}`; `model-mcp` tool
+  `model_apply` (base = loaded or saved model, a `model.refactor/1` report or an `after` model, step
+  ids, optional impact of the touched entities, `replace_loaded` to swap the loaded model); `model-ffi`
+  `model_apply_json(before, refactor_json, steps_json)` (feature `diff`) returning a new handle.
+- Labels on `diff`: `model_diff_json_with(before, after, options_json)` (FFI, `{limit, before_label,
+  after_label}`) and `Engine::diff_with` / wasm `diff_with` (same options); `model_diff_json` and
+  `Engine::diff` keep their signatures.
+- Plug-in operator ids in profiles: `Profiles::from_json_strs_deferred` and `Engine::validate()`
+  (catalogue plus the registered plug-ins' operators); `Profile::check_operators` /
+  `Profiles::check_operators`.
+- `model-scip` reads `Document.position_encoding` (`ScipDocument::encoding`, `PositionEncoding`,
+  `byte_col`); Rust fingerprints convert UTF-16/UTF-32 columns to the lexer's byte columns
+  (unspecified or UTF-8 means bytes, as rust-analyzer emits).
+
+### Fixed
+
+- `IncrementalBuild` fingerprints Rust through its input snapshot (`model_lang_rust::prepare_source` /
+  `fingerprint_prepared`): sources are lexed once per content and re-read only when they change,
+  instead of every file from disk at each update.
+
+- `model-refactor-ops` (new crate, final split of design §2): the operator trait, catalogue,
+  built-in operators, language profiles (`profile`), `props`, `Error` and the `Plugin` trait move
+  out of `model-refactor`, which depends on it and re-exports it (`model_refactor::ops::...`
+  unchanged). Plugin authors depend on `model-refactor-ops` only. Twenty-three published crates;
+  publish order: after `model-diff`, before `model-refactor`.
+
+- Refactoring detection in the clients (design §8): `model-mcp` tools `model_diff` and
+  `model_refactorings` (`base` saved model against the loaded one; `op`, `min_confidence`,
+  `limit`), `model_cli::api::{diff_json, refactorings_json}`; `model-wasm` `Engine::diff` /
+  `Engine::refactorings` and the wasm exports `diff` / `refactorings` (both models built in
+  memory, fingerprints on); `model-ffi` feature `diff`: `model_diff_json`,
+  `model_refactorings_json`, `model_string_free`, `model_has_diff`.
+- Application / what-if (design §6.4, PR 9): `model-core`
+  `ModelBuilder::from_model_rewritten(model,
+  &Rewrite)` (drops entities, rewrites keys and parents, compacts ids; errors
+  on key collisions, dropped parents and unknown parents; optional relation
+  filter) and `ModelBuilder::set_name`. `model-refactor`: `apply` /
+  `apply_edits` replay the edits of selected steps on the `before` model;
+  `Step::edits`, serialised as an additive `edits` array in `model.refactor/1`.
+  CLI: `model apply <before> <refactor.json|after> [--step ID]... --out FILE`.
+- `model-refactor` remaining gaps: a pure parameter reorder is a
+  `change-signature` with a `parameters_reordered` facet (Java, Python);
+  `encapsulate-field` tells getters from setters by the sites' read/write
+  flags (`accessor_getters`/`accessor_setters`, shape fallback) and no longer
+  counts two getters as an encapsulation; a same-length edit of an owner's own
+  body is no longer hidden by a member step; replay pruning scales with a
+  work budget (`Options::validation_budget`) instead of a fixed 256 steps, and
+  the limit names the counts. `model-diff`: `RelFacts::flags` (site flags) for
+  `Model` and `Neighbourhood`; `model-core`: `SiteFlags` is serialisable.
+- `model-refactor` detection gaps: extract/inline callable use a token budget
+  built from the call site, the declaration and the parameters of the callable
+  (it accepts a caller that grew); an added or removed file whose content is
+  all explained by steps is covered by them; a type that moves or is renamed
+  takes its attached containers (Rust `impl` blocks) along; profile
+  `operators.<id>.enabled` disables an operator for a language; `reflective`
+  and `operators` ids are validated at load (`refactor.profile_invalid`);
+  profile `member_container.identity_props` (never read) is replaced by
+  `attached_to_type`.
+- `model-diff` (new crate): matching of two models with key normalisation
+  (package/version, ordinal disambiguators, impl generics, ignored kinds),
+  primitive delta with range-only `shifted`, `model.diff/1`, `Facts` and
+  `Neighbourhood`; `model diff <before> <after>`. `model_changes` moved here
+  (`model_diff::keyed`), still re-exported by `model-factory`.
+- `model-refactor` (new crate): refactoring detection between two models,
+  tiers 1 and 2 (rename, moves, pull-up/push-down, extract/collapse
+  hierarchy, signature, annotations, modifiers, declared types, extract/inline
+  method and class, encapsulate field, introduce parameter object), JSON
+  language profiles, plug-ins, `model.refactor/1`;
+  `model refactorings <before> <after>`. Design: `docs/refactoring-detection.md`.
+- `model-refactor` RefactoringMiner differential harness (test-only):
+  `tests/common/rm.rs`, `examples/rm_compare.rs` (precision/recall per operator
+  and confidence, false positive/negative lists, JSON and markdown),
+  `docs/refactoring-evaluation.md`.
+- Opt-in body fingerprints (`src.fp`, `src.fpn`, `src.sim`, `src.tokens`):
+  `BuildOptions::fingerprints`, `ExtractOptions::fingerprints`,
+  `model_lang_pharo::extract_sources_with`, `model build --fingerprints`.
+  Off by default: models are unchanged. Rust models built from a rust-analyzer
+  index get them too (`model_lang_rust::fingerprint`, own Rust lexer). Cost on
+  the synthetic `examples/memory` model: +38 B per fingerprinted entity, +3.9 %
+  of the heap.
 - `model-ffi`: `model_version` returns the library version as a `StrRef`
   (`0.12.0` for a release, `0.12.0-alpha` when the checkout is not exactly the
   matching `vX.Y.Z` tag). `model_abi_version` stays the ABI revision counter.

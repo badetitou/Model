@@ -14,6 +14,9 @@ use model_analysis::{
 use model_core::{Provenance, RelationKind};
 use model_factory::index::{CustomIndex, Reindex};
 use model_factory::{BuildOptions, Progress};
+use model_refactor::ops::Edit;
+use model_refactor::ops::{Confidence, builtin_ids};
+use model_refactor::{Engine, Options as RefactorOptions, Profiles, StepEdits};
 use serde::Serialize;
 
 use crate::api::{self, GraphOptions, GraphProjection, Query, ReportOptions};
@@ -155,6 +158,7 @@ pub fn build(args: &mut Args) -> Result<()> {
             "--index-dir" => {
                 opts.index.output_dir = Some(PathBuf::from(next(args, "--index-dir <dir>")?));
             }
+            "--fingerprints" => opts.fingerprints = true,
             "--fragment-cache" => {
                 opts.fragment_cache_dir =
                     Some(PathBuf::from(next(args, "--fragment-cache <dir>")?));
@@ -176,7 +180,7 @@ pub fn build(args: &mut Args) -> Result<()> {
             "--pretty" => pretty = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]"
+                    "usage: model build <root> [--out <model.bin|model.json|->] [--format json|binary] [--reindex ...] [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...] [--languages <lang> ...] [--index-command L=C ...] [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--fingerprints] [--quiet] [--json] [--pretty]"
                 );
                 return Ok(());
             }
@@ -334,6 +338,296 @@ pub fn context(args: &mut Args) -> Result<()> {
     let model = load::model(&path)?;
     let out = api::context(&model, &key, &relations, limit)?;
     output::print_json(&out, pretty)
+}
+
+pub fn diff(args: &mut Args) -> Result<()> {
+    const USAGE: &str = "usage: model diff <before> <after> [--limit <n>] [--pretty]";
+    let mut files = Vec::new();
+    let mut limit = 100;
+    let mut pretty = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--limit" => limit = next(args, "--limit <n>")?.parse()?,
+            "--pretty" => pretty = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ if a.starts_with("--") => bail!("unexpected argument {a:?}"),
+            _ => files.push(PathBuf::from(a)),
+        }
+    }
+    let [before, after] = files.as_slice() else {
+        bail!("{USAGE}\nRun `model --help`.");
+    };
+    let (old, new) = (load::model(before)?, load::model(after)?);
+    let report = model_diff::diff(&old, &new, &model_diff::DiffOptions::default()).with_labels(
+        Some(before.display().to_string()),
+        Some(after.display().to_string()),
+    );
+    output::print_json(&report.to_json(limit), pretty)
+}
+
+pub fn refactorings(args: &mut Args) -> Result<()> {
+    const USAGE: &str = "usage: model refactorings <before> <after> [--limit <n>] [--pretty] [--op <id> ...] [--min-confidence exact|likely|low] [--profiles <file.json> ...]";
+    let mut files = Vec::new();
+    let mut limit = 100;
+    let mut pretty = false;
+    let mut ops = std::collections::BTreeSet::new();
+    let mut min_confidence = Confidence::Low;
+    let mut profile_files = Vec::new();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--limit" => limit = next(args, "--limit <n>")?.parse()?,
+            "--pretty" => pretty = true,
+            "--op" => {
+                let id = next(args, "--op <id>")?;
+                if !builtin_ids().iter().any(|o| o.as_str() == id) {
+                    bail!(
+                        "unknown operator {id:?}: see the operator ids in docs/refactoring-detection.md"
+                    );
+                }
+                ops.insert(id);
+            }
+            "--min-confidence" => {
+                min_confidence = match next(args, "--min-confidence exact|likely|low")?.as_str() {
+                    "exact" => Confidence::Exact,
+                    "likely" => Confidence::Likely,
+                    "low" => Confidence::Low,
+                    other => bail!("--min-confidence exact|likely|low, not {other:?}"),
+                }
+            }
+            "--profiles" => {
+                profile_files.push(PathBuf::from(next(args, "--profiles <file.json>")?))
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ if a.starts_with("--") => bail!("unexpected argument {a:?}"),
+            _ => files.push(PathBuf::from(a)),
+        }
+    }
+    let [before, after] = files.as_slice() else {
+        bail!("{USAGE}\nRun `model --help`.");
+    };
+    let profiles = refactor_profiles_from(&profile_files)?;
+    let (old, new) = (load::model(before)?, load::model(after)?);
+    let engine = Engine::new(profiles).with_options(RefactorOptions {
+        enabled: (!ops.is_empty()).then_some(ops),
+        min_confidence,
+        ..RefactorOptions::default()
+    });
+    let mut report = engine.run(&old, &new);
+    report.before_label = Some(before.display().to_string());
+    report.after_label = Some(after.display().to_string());
+    output::print_json(&report.to_json(limit), pretty)
+}
+
+/// The steps of a `model.refactor/1` document: `(id, depends_on, edits)`.
+type DocSteps = Vec<(String, Vec<String>, Vec<Edit>)>;
+
+/// Reads `path` as a `model.refactor/1` document. `None` when it is a model
+/// (binary, or JSON without that schema): the scan stops at the first key
+/// that tells.
+fn refactor_document(path: &Path) -> Result<Option<DocSteps>> {
+    use serde::Deserialize;
+    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Item {
+        id: String,
+        #[serde(default)]
+        depends_on: Vec<String>,
+        #[serde(default)]
+        edits: Option<Vec<Edit>>,
+    }
+    #[derive(Deserialize)]
+    struct Steps {
+        shown: usize,
+        total: usize,
+        items: Vec<Item>,
+    }
+    /// Stops the scan: the file is a model (the deserializer cannot be left
+    /// half-read with a value, so the stop is an error).
+    const NOT_A_DOCUMENT: &str = "not a refactoring document";
+    struct Doc(DocSteps);
+    impl<'de> Deserialize<'de> for Doc {
+        fn deserialize<D: de::Deserializer<'de>>(d: D) -> std::result::Result<Doc, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Doc;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut m: A,
+                ) -> std::result::Result<Doc, A::Error> {
+                    let mut is_doc = false;
+                    let mut steps = None;
+                    while let Some(k) = m.next_key::<String>()? {
+                        match k.as_str() {
+                            "entities" | "metamodel" | "relations" if !is_doc => {
+                                return Err(de::Error::custom(NOT_A_DOCUMENT));
+                            }
+                            "schema" => {
+                                is_doc = m.next_value::<String>()? == model_refactor::SCHEMA;
+                                if !is_doc {
+                                    return Err(de::Error::custom(NOT_A_DOCUMENT));
+                                }
+                            }
+                            "steps" => steps = Some(m.next_value::<Steps>()?),
+                            _ => {
+                                m.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    let Some(steps) = steps.filter(|_| is_doc) else {
+                        return Err(de::Error::custom(NOT_A_DOCUMENT));
+                    };
+                    if steps.shown < steps.total {
+                        return Err(de::Error::custom(
+                            "the document lists only some of its steps: run `model refactorings --limit 0`",
+                        ));
+                    }
+                    let mut out = Vec::new();
+                    for i in steps.items {
+                        let edits = i.edits.ok_or_else(|| {
+                            de::Error::custom(format!("step {} has no `edits`", i.id))
+                        })?;
+                        out.push((i.id, i.depends_on, edits));
+                    }
+                    Ok(Doc(out))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut reader = std::io::BufReader::new(file);
+    {
+        use std::io::BufRead;
+        let head = reader.fill_buf()?;
+        if model_core::binary::is_binary(head) {
+            return Ok(None);
+        }
+    }
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    match Doc::deserialize(&mut de) {
+        Ok(doc) => Ok(Some(doc.0)),
+        Err(e) if e.to_string().starts_with(NOT_A_DOCUMENT) => Ok(None),
+        Err(e) => {
+            Err(e).with_context(|| format!("reading {} as a refactoring document", path.display()))
+        }
+    }
+}
+
+pub fn apply(args: &mut Args) -> Result<()> {
+    const USAGE: &str = "usage: model apply <before> <refactor.json|after> [--step <id> ...] --out <model.bin|model.json|-> [--format json|binary] [--profiles <file.json> ...] [--pretty]";
+    let mut files = Vec::new();
+    let mut steps: Vec<String> = Vec::new();
+    let mut out: Option<PathBuf> = None;
+    let mut format = None;
+    let mut profile_files = Vec::new();
+    let mut pretty = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--step" => steps.push(next(args, "--step <id>")?),
+            "--out" => out = Some(PathBuf::from(next(args, "--out <model.bin|model.json|->")?)),
+            "--format" => {
+                format = Some(load::ModelFormat::parse(&next(
+                    args,
+                    "--format json|binary",
+                )?)?)
+            }
+            "--profiles" => {
+                profile_files.push(PathBuf::from(next(args, "--profiles <file.json>")?))
+            }
+            "--pretty" => pretty = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ if a.starts_with("--") => bail!("unexpected argument {a:?}"),
+            _ => files.push(PathBuf::from(a)),
+        }
+    }
+    let [before, second] = files.as_slice() else {
+        bail!("{USAGE}\nRun `model --help`.");
+    };
+    let Some(out) = out else {
+        bail!("--out is required: {USAGE}");
+    };
+    let doc = refactor_document(second)?;
+    let old = load::model(before)?;
+    let all: Vec<StepEdits> = match doc {
+        Some(d) => {
+            if !profile_files.is_empty() {
+                bail!("--profiles applies to detection, not to a refactoring document");
+            }
+            d.into_iter()
+                .map(|(id, depends_on, edits)| StepEdits {
+                    id,
+                    depends_on,
+                    edits: Some(edits),
+                })
+                .collect()
+        }
+        None => {
+            let profiles = refactor_profiles_from(&profile_files)?;
+            let new = load::model(second)?;
+            StepEdits::of_report(&Engine::new(profiles).run(&old, &new))
+        }
+    };
+    let done = model_refactor::apply_selected(&old, &all, &steps)?;
+    let (applied, applied_ids) = (done.model, done.applied);
+    load::write_model(
+        &out,
+        &applied,
+        format.unwrap_or_else(|| load::ModelFormat::of_path(&out)),
+    )?;
+    #[derive(Serialize)]
+    struct ApplyOut {
+        applied: Vec<String>,
+        entities: usize,
+        relations: usize,
+        sites: usize,
+        output: String,
+    }
+    let summary = ApplyOut {
+        applied: applied_ids,
+        entities: applied.entity_count(),
+        relations: applied.relation_count(),
+        sites: applied.site_count(),
+        output: if out == Path::new("-") {
+            "stdout".into()
+        } else {
+            out.display().to_string()
+        },
+    };
+    if out == Path::new("-") {
+        // The model owns stdout: the summary goes to stderr.
+        eprintln!("{}", serde_json::to_string(&summary)?);
+        return Ok(());
+    }
+    output::print_json(&summary, pretty)
+}
+
+fn refactor_profiles_from(profile_files: &[PathBuf]) -> Result<Profiles> {
+    let sources: Vec<String> = if profile_files.is_empty() {
+        model_factory::refactor_profiles()
+            .into_iter()
+            .map(|(_, json)| json.to_string())
+            .collect()
+    } else {
+        profile_files
+            .iter()
+            .map(|p| std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display())))
+            .collect::<Result<_>>()?
+    };
+    let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+    Profiles::from_json_strs(&refs).context("loading the refactoring profiles")
 }
 
 pub fn impact(args: &mut Args) -> Result<()> {

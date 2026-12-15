@@ -1071,7 +1071,9 @@ dependencies = [
  "anyhow",
  "model-analysis",
  "model-core",
+ "model-diff",
  "model-factory",
+ "model-refactor",
  "model-traits",
  "serde",
  "serde_json",
@@ -1095,6 +1097,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-diff"
+version = "0.12.0"
+dependencies = [
+ "model-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "model-factory"
 version = "0.12.0"
 dependencies = [
@@ -1103,6 +1115,7 @@ dependencies = [
  "model-analysis",
  "model-core",
  "model-detect",
+ "model-diff",
  "model-index",
  "model-lang-java",
  "model-lang-pharo",
@@ -1124,7 +1137,10 @@ version = "0.12.0"
 dependencies = [
  "model-analysis",
  "model-core",
+ "model-diff",
  "model-factory",
+ "model-refactor",
+ "serde",
  "serde_json",
 ]
 
@@ -1258,6 +1274,7 @@ dependencies = [
  "model-cli",
  "model-core",
  "model-factory",
+ "model-treesitter",
  "rmcp",
  "schemars",
  "serde",
@@ -1275,6 +1292,31 @@ dependencies = [
  "model-traits",
  "model-treesitter",
  "serde_json",
+]
+
+[[package]]
+name = "model-refactor"
+version = "0.12.0"
+dependencies = [
+ "model-core",
+ "model-diff",
+ "model-lang-pharo",
+ "model-refactor-ops",
+ "model-treesitter",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "model-refactor-ops"
+version = "0.12.0"
+dependencies = [
+ "model-core",
+ "model-diff",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1339,12 +1381,15 @@ dependencies = [
  "async-graphql",
  "futures-executor",
  "model-core",
+ "model-diff",
  "model-graphql",
  "model-lang-java",
  "model-lang-pharo",
  "model-lang-python",
  "model-lang-typescript",
+ "model-refactor",
  "model-treesitter",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]

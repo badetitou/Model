@@ -1,0 +1,24 @@
+{
+  "language": "python",
+  "version": 1,
+  "keys": {
+    "ordinal": false,
+    "ignore_package": true,
+    "ignore_kinds": []
+  },
+  "roles": {
+    "member_container": [],
+    "type": [],
+    "parameter": ["parameter"],
+    "local": []
+  },
+  "signature": { "source": "parameters" },
+  "props": {
+    "annotations": "decorators",
+    "modifiers": "modifiers",
+    "move_props": []
+  },
+  "fingerprints": { "empty_body_tokens": 1 },
+  "reflective": { "rename": true, "move-member": true },
+  "operators": {}
+}

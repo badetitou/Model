@@ -19,9 +19,14 @@ default = []
 # `model_build`: build a model from sources in-process (no model.json). Pulls
 # every language frontend and indexer driver of `model-factory`.
 build = ["dep:model-factory"]
+# `model_diff_json` / `model_refactorings_json`: compare two open models.
+diff = ["dep:model-factory", "dep:model-diff", "dep:model-refactor", "dep:serde"]
 
 [dependencies]
 model-core.workspace = true
 model-analysis.workspace = true
 serde_json.workspace = true
 model-factory = { workspace = true, optional = true }
+model-diff = { workspace = true, optional = true }
+model-refactor = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }

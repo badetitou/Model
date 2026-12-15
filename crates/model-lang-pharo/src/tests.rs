@@ -5,7 +5,10 @@ use model_core::{
     EntityKind, EntityRef, Model, ModelBuilder, Provenance, Range, RelationKind, Value,
 };
 
-use super::{PharoStats, Recv, extract, extract_sources, method_key, parse_source, type_key};
+use super::{
+    PharoOptions, PharoStats, Recv, extract, extract_sources, extract_sources_with, extract_with,
+    method_key, parse_source, type_key,
+};
 
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -97,7 +100,7 @@ fn raw_sends(body: &str) -> Vec<(String, Recv)> {
     let src = format!("Class {{ #name : #C }}\nC >> m [ {body} ]\n");
     let mut b = ModelBuilder::new();
     let mut warnings = Vec::new();
-    let f = parse_source(&mut b, "C.class.st", &src, "d", &mut warnings);
+    let f = parse_source(&mut b, "C.class.st", &src, "d", false, &mut warnings);
     assert!(warnings.is_empty(), "{warnings:?}");
     f.sends.into_iter().map(|s| (s.selector, s.recv)).collect()
 }
@@ -812,4 +815,147 @@ fn kinds_declare_their_graphql_concepts() {
             "pharoExtensionMethods".into()
         )
     );
+}
+
+// ---- body fingerprints ----
+
+const FP_KEYS: [&str; 4] = [
+    model_core::FINGERPRINT_PROP,
+    model_core::FINGERPRINT_NORM_PROP,
+    model_core::SIMHASH_PROP,
+    model_core::TOKENS_PROP,
+];
+
+fn fp_model(methods: &str, on: bool) -> Model {
+    let src =
+        format!("Class {{ #name : #Calc, #superclass : #Object, #package : 'App' }}\n{methods}\n");
+    let files = vec![("src/App/Calc.class.st".to_string(), src)];
+    let mut b = ModelBuilder::new();
+    extract_sources_with(
+        &mut b,
+        &files,
+        &PharoOptions { fingerprints: on },
+        &mut Vec::new(),
+    );
+    b.build()
+}
+
+fn fp_of(m: &Model, name: &str) -> Option<[i64; 4]> {
+    let e = m.entities().find(|e| e.name() == name)?;
+    let mut out = [0; 4];
+    for (o, k) in out.iter_mut().zip(FP_KEYS) {
+        match e.props().get(k) {
+            Some(Value::Int(v)) => *o = *v,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn fp_method(selector: &str, var: &str, comment: &str) -> String {
+    format!(
+        "Calc >> {selector} x [\n {comment}| {var} |\n {var} := x + 1.\n {var} := {var} * 2.\n {var} > 10 ifTrue: [ {var} := {var} - 3 ].\n ^ {var} + (self helper: x) printString size\n]\n"
+    )
+}
+
+#[test]
+fn fingerprints_are_off_by_default_in_pharo() {
+    let src = fp_method("calc:", "total", "");
+    let m = fp_model(&src, false);
+    assert!(
+        m.entities()
+            .all(|e| FP_KEYS.iter().all(|k| !e.props().contains_key(*k)))
+    );
+    let files = vec![(
+        "src/App/Calc.class.st".to_string(),
+        format!("Class {{ #name : #Calc, #superclass : #Object }}\n{src}"),
+    )];
+    let (mut a, mut b) = (ModelBuilder::new(), ModelBuilder::new());
+    extract_sources(&mut a, &files, &mut Vec::new());
+    extract_sources_with(&mut b, &files, &PharoOptions::default(), &mut Vec::new());
+    assert_eq!(snapshot(&a.build()), snapshot(&b.build()));
+}
+
+#[test]
+fn fingerprints_on_methods_and_classes_in_pharo() {
+    let m = fp_model(&fp_method("calc:", "total", ""), true);
+    let method = fp_of(&m, "calc:").unwrap();
+    let class = fp_of(&m, "Calc").unwrap();
+    assert!(method[3] > 10);
+    // A class with a single method has that method's tokens.
+    assert_eq!(class, method);
+    let two = format!(
+        "{}\n{}",
+        fp_method("calc:", "total", ""),
+        fp_method("other:", "n", "")
+    );
+    let m = fp_model(&two, true);
+    assert_eq!(
+        fp_of(&m, "Calc").unwrap()[3],
+        fp_of(&m, "calc:").unwrap()[3] + fp_of(&m, "other:").unwrap()[3]
+    );
+}
+
+#[test]
+fn pharo_rename_and_comment_invariants() {
+    let base = fp_of(&fp_model(&fp_method("calc:", "total", ""), true), "calc:").unwrap();
+    // Selector renamed (same keyword shape): all four values are equal.
+    let renamed = fp_of(
+        &fp_model(&fp_method("compute:", "total", ""), true),
+        "compute:",
+    )
+    .unwrap();
+    assert_eq!(base, renamed);
+    // Local renamed: only the normalised fingerprint survives.
+    let local = fp_of(&fp_model(&fp_method("calc:", "sum", ""), true), "calc:").unwrap();
+    assert_ne!(base[0], local[0]);
+    assert_eq!(base[1], local[1]);
+    assert_eq!(base[3], local[3]);
+    // A comment changes nothing.
+    let commented = fp_of(
+        &fp_model(
+            &fp_method("calc:", "total", "\"a note [ with ' quotes\" "),
+            true,
+        ),
+        "calc:",
+    )
+    .unwrap();
+    assert_eq!(base, commented);
+}
+
+#[test]
+fn pharo_extracted_method_is_smaller_and_close() {
+    let old = fp_method("calc:", "total", "");
+    let new = "Calc >> calc: x [\n | total |\n total := x + 1.\n total := total * 2.\n ^ self finish: total with: x\n]\n\nCalc >> finish: total with: x [\n total > 10 ifTrue: [ total := total - 3 ].\n ^ total + (self helper: x) printString size\n]\n";
+    let old = fp_of(&fp_model(&old, true), "calc:").unwrap();
+    let m = fp_model(new, true);
+    let (calc, finish) = (
+        fp_of(&m, "calc:").unwrap(),
+        fp_of(&m, "finish:with:").unwrap(),
+    );
+    assert!(finish[3] < old[3]);
+    assert!(calc[3] < old[3]);
+    assert!((old[2] ^ calc[2]).count_ones() < 32);
+}
+
+#[test]
+fn pharo_extract_on_disk_honours_the_option() {
+    let src = format!(
+        "Class {{ #name : #Calc, #superclass : #Object, #package : 'App' }}\n{}",
+        fp_method("calc:", "total", "")
+    );
+    let tree = TempTree::new("fp", &[("src/App/Calc.class.st", &src)]);
+    let run = |on: bool| {
+        let mut b = ModelBuilder::new();
+        extract_with(
+            &mut b,
+            tree.path(),
+            &PharoOptions { fingerprints: on },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        b.build()
+    };
+    assert!(fp_of(&run(false), "calc:").is_none());
+    assert!(fp_of(&run(true), "calc:").is_some());
 }

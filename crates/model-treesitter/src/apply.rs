@@ -166,6 +166,16 @@ pub(crate) fn apply(
             }
         }
 
+        for fp in &f.fingerprints {
+            model_core::Fingerprint {
+                fp: fp.fp,
+                fpn: fp.fpn,
+                sim: fp.sim,
+                tokens: fp.tokens,
+            }
+            .set_props(b.props_mut(ids[fp.owner]));
+        }
+
         for branch in &f.branches {
             let owner = branch.owner.map_or(file, |i| ids[i]);
             let entry = b

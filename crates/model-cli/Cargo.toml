@@ -14,7 +14,9 @@ categories = ["development-tools", "command-line-utilities"]
 [dependencies]
 model-analysis.workspace = true
 model-core.workspace = true
+model-diff.workspace = true
 model-factory.workspace = true
+model-refactor.workspace = true
 model-traits.workspace = true
 anyhow.workspace = true
 serde.workspace = true

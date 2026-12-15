@@ -1,0 +1,24 @@
+{
+  "language": "pharo",
+  "version": 1,
+  "keys": {
+    "ordinal": false,
+    "ignore_package": true,
+    "ignore_kinds": []
+  },
+  "roles": {
+    "member_container": [],
+    "type": [],
+    "parameter": [],
+    "local": []
+  },
+  "signature": { "source": { "arity_from_name": ":" } },
+  "props": {
+    "annotations": null,
+    "modifiers": null,
+    "move_props": ["pharo.package"]
+  },
+  "fingerprints": { "name_tokens": 0 },
+  "reflective": { "rename": true, "move-member": true },
+  "operators": {}
+}

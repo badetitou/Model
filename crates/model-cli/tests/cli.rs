@@ -387,6 +387,190 @@ fn build_writes_binary_by_extension_and_queries_read_both() {
     run_fail(fx.path(), &with(&["--out", "x.bin", "--format", "yaml"]));
 }
 
+fn write_diff_side(fx: &Fixture, file: &str, version: &str, extra: bool, line: u32, binary: bool) {
+    let key = |d: &str| format!("rust-analyzer cargo c {version} {d}");
+    let mut b = ModelBuilder::new();
+    let f = b.entity(&key("m/f()."), EntityKind::Function, "f");
+    let g = b.entity(&key("m/g()."), EntityKind::Function, "g");
+    b.set_source(f, "m.rs", Range::new(line, 0, line + 1, 0), None);
+    b.relate(&RelationKind::Calls, f, g, Provenance::Scip);
+    if extra {
+        let h = b.entity(&key("m/h()."), EntityKind::Function, "h");
+        b.relate(&RelationKind::Calls, g, h, Provenance::TreeSitter);
+    }
+    let model = b.build();
+    let bytes = if binary {
+        let mut out = Vec::new();
+        model.write_binary(&mut out).expect("binary");
+        out
+    } else {
+        serde_json::to_vec(&model).expect("json")
+    };
+    fs::write(fx.path().join(file), bytes).expect("write side");
+}
+
+#[test]
+fn diff_reports_the_versioned_delta_of_two_saved_models() {
+    let fx = Fixture::empty();
+    // A version bump must not show; a new function, its call and a moved
+    // range must.
+    write_diff_side(&fx, "before.json", "0.1.0", false, 0, false);
+    write_diff_side(&fx, "after.bin", "0.2.0", true, 3, true);
+    let out = run(fx.path(), &["diff", "before.json", "after.bin"]);
+    let value = json(&out);
+    assert_eq!(value["schema"], "model.diff/1");
+    assert_eq!(value["before"]["label"], "before.json");
+    assert_eq!(value["matched"]["total"], 2);
+    assert_eq!(
+        value["matched"]["renamed_key"][0]["basis"],
+        "same_descriptors"
+    );
+    assert_eq!(value["entities"]["added"]["total"], 1);
+    assert!(
+        value["entities"]["added"]["items"][0]["key"]
+            .as_str()
+            .expect("key")
+            .ends_with("m/h().")
+    );
+    assert_eq!(value["entities"]["removed"]["total"], 0);
+    assert_eq!(value["entities"]["shifted"]["total"], 1);
+    assert_eq!(value["relations"]["added"]["total"], 1);
+    assert_eq!(
+        value["relations"]["added"]["items"][0]["provenance"],
+        "tree_sitter"
+    );
+    assert_eq!(value["relations"]["removed"]["total"], 0);
+
+    let limited = json(&run(
+        fx.path(),
+        &["diff", "before.json", "after.bin", "--limit", "1"],
+    ));
+    assert_eq!(
+        limited["matched"]["renamed_key"].as_array().map(Vec::len),
+        Some(1)
+    );
+    run_fail(fx.path(), &["diff", "before.json"]);
+    run_fail(fx.path(), &["diff", "before.json", "missing.json"]);
+}
+
+const TS_SOURCE: &str = "export class S {\n  load() { return 1; }\n  get() { return 2; }\n}\n";
+
+/// Builds a one-file TypeScript project in `dir/name` and its model `dir/<name>.json`.
+fn ts_model(fx: &Fixture, name: &str, source: &str, extra: &[&str]) {
+    let project = fx.path().join(name);
+    fs::create_dir_all(&project).expect("project dir");
+    fs::write(project.join("s.ts"), source).expect("write source");
+    let out = format!("{name}.json");
+    let mut args = vec![
+        "build",
+        name,
+        "--no-scip",
+        "--no-cache",
+        "--quiet",
+        "--json",
+        "--out",
+        &out,
+    ];
+    args.extend_from_slice(extra);
+    run(fx.path(), &args);
+}
+
+#[test]
+fn refactorings_reports_a_rename_between_two_saved_models() {
+    let fx = Fixture::empty();
+    ts_model(&fx, "before", TS_SOURCE, &["--fingerprints"]);
+    ts_model(
+        &fx,
+        "after",
+        &TS_SOURCE.replace("class S", "class T"),
+        &["--fingerprints"],
+    );
+    let out = run(fx.path(), &["refactorings", "before.json", "after.json"]);
+    let value = json(&out);
+    assert_eq!(value["schema"], "model.refactor/1");
+    assert_eq!(value["before"]["label"], "before.json");
+    assert_eq!(value["after"]["label"], "after.json");
+    let steps = value["steps"]["items"].as_array().expect("steps");
+    assert_eq!(steps.len(), 1, "{value}");
+    assert_eq!(steps[0]["op"][0], "rename");
+    assert_eq!(steps[0]["source"], "builtin");
+    assert_eq!(value["coverage"]["explained"], value["coverage"]["total"]);
+
+    // Filters: another operator finds nothing; a minimum confidence above
+    // the step's drops it; profiles can be given explicitly.
+    let only = json(&run(
+        fx.path(),
+        &[
+            "refactorings",
+            "before.json",
+            "after.json",
+            "--op",
+            "move-file",
+        ],
+    ));
+    assert_eq!(only["steps"]["total"], 0);
+    let strict = json(&run(
+        fx.path(),
+        &[
+            "refactorings",
+            "before.json",
+            "after.json",
+            "--min-confidence",
+            "exact",
+        ],
+    ));
+    assert_eq!(strict["steps"]["total"], 0);
+    let profile = r#"{ "language": "typescript", "version": 1 }"#;
+    fs::write(fx.path().join("ts.json"), profile).expect("profile");
+    let custom = json(&run(
+        fx.path(),
+        &[
+            "refactorings",
+            "before.json",
+            "after.json",
+            "--profiles",
+            "ts.json",
+            "--limit",
+            "0",
+        ],
+    ));
+    assert_eq!(custom["schema"], "model.refactor/1");
+    assert_eq!(custom["engine"]["profiles"], json!({ "typescript": 1 }));
+}
+
+#[test]
+fn refactorings_rejects_invalid_arguments() {
+    let fx = Fixture::empty();
+    ts_model(&fx, "before", TS_SOURCE, &[]);
+    run_fail(fx.path(), &["refactorings", "before.json"]);
+    run_fail(fx.path(), &["refactorings", "before.json", "missing.json"]);
+    for bad in [
+        &["--op", "no-such-operator"][..],
+        &["--min-confidence", "certain"][..],
+        &["--profiles", "missing.json"][..],
+        &["--bogus"][..],
+    ] {
+        let mut args = vec!["refactorings", "before.json", "before.json"];
+        args.extend_from_slice(bad);
+        run_fail(fx.path(), &args);
+    }
+    fs::write(
+        fx.path().join("bad.json"),
+        r#"{ "language": "x", "typo": 1 }"#,
+    )
+    .expect("profile");
+    run_fail(
+        fx.path(),
+        &[
+            "refactorings",
+            "before.json",
+            "before.json",
+            "--profiles",
+            "bad.json",
+        ],
+    );
+}
+
 #[test]
 fn graph_projection_has_a_versioned_deterministic_shape() {
     let fx = Fixture::graph_model();
@@ -838,4 +1022,123 @@ fn graph_new_commands_reject_invalid_arguments() {
         fx.path(),
         &["graph", "communities", "model.json", "--top", "nope"],
     );
+}
+
+fn assert_same_model(fx: &Fixture, left: &str, right: &str) {
+    let d = json(&run(fx.path(), &["diff", left, right, "--limit", "0"]));
+    for list in ["added", "removed", "changed"] {
+        assert_eq!(d["entities"][list]["total"], 0, "{list}: {d}");
+    }
+}
+
+#[test]
+fn apply_replays_a_refactoring_document_on_the_before_model() {
+    let fx = Fixture::empty();
+    ts_model(&fx, "before", TS_SOURCE, &["--fingerprints"]);
+    ts_model(
+        &fx,
+        "after",
+        &TS_SOURCE.replace("class S", "class T"),
+        &["--fingerprints"],
+    );
+    let doc = run(
+        fx.path(),
+        &["refactorings", "before.json", "after.json", "--limit", "0"],
+    );
+    fs::write(fx.path().join("refactor.json"), &doc.stdout).expect("document");
+    let step = json(&doc)["steps"]["items"][0]["id"]
+        .as_str()
+        .expect("step id")
+        .to_string();
+
+    let summary = json(&run(
+        fx.path(),
+        &[
+            "apply",
+            "before.json",
+            "refactor.json",
+            "--out",
+            "applied.json",
+        ],
+    ));
+    assert_eq!(summary["applied"], json!([step]));
+    assert_eq!(summary["output"], "applied.json");
+    assert_same_model(&fx, "applied.json", "after.json");
+
+    // From the second model directly, a chosen step, and a binary output.
+    let from_after = json(&run(
+        fx.path(),
+        &[
+            "apply",
+            "before.json",
+            "after.json",
+            "--step",
+            &step,
+            "--out",
+            "applied.bin",
+        ],
+    ));
+    assert_eq!(from_after["entities"], summary["entities"]);
+    assert_same_model(&fx, "applied.bin", "after.json");
+
+    // No step selected changes nothing.
+    let unchanged = json(&run(
+        fx.path(),
+        &["diff", "before.json", "before.json", "--limit", "0"],
+    ));
+    assert_eq!(unchanged["entities"]["added"]["total"], 0);
+}
+
+#[test]
+fn apply_rejects_invalid_arguments() {
+    let fx = Fixture::empty();
+    ts_model(&fx, "before", TS_SOURCE, &["--fingerprints"]);
+    ts_model(
+        &fx,
+        "after",
+        &TS_SOURCE.replace("class S", "class T"),
+        &["--fingerprints"],
+    );
+    run_fail(fx.path(), &["apply", "before.json", "after.json"]);
+    run_fail(fx.path(), &["apply", "before.json", "--out", "x.json"]);
+    run_fail(
+        fx.path(),
+        &[
+            "apply",
+            "before.json",
+            "after.json",
+            "--step",
+            "s99",
+            "--out",
+            "x.json",
+        ],
+    );
+    run_fail(
+        fx.path(),
+        &["apply", "before.json", "missing.json", "--out", "x.json"],
+    );
+    run_fail(
+        fx.path(),
+        &[
+            "apply",
+            "before.json",
+            "after.json",
+            "--out",
+            "x.json",
+            "--bogus",
+        ],
+    );
+    // A document cut by --limit lists only some of its steps.
+    let doc = run(
+        fx.path(),
+        &["refactorings", "before.json", "after.json", "--limit", "1"],
+    );
+    let mut value = json(&doc);
+    value["steps"]["total"] = json!(5);
+    fs::write(fx.path().join("cut.json"), value.to_string()).expect("document");
+    run_fail(
+        fx.path(),
+        &["apply", "before.json", "cut.json", "--out", "x.json"],
+    );
+    assert!(!fx.path().join("x.json").exists());
 }

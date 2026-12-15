@@ -1199,3 +1199,165 @@ fn rust_is_modelled_by_tree_sitter_without_an_index() {
     assert!(t.outgoing().any(|r| r.kind() == &R::Overrides));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn fingerprints_are_opt_in_and_never_share_cached_fragments() {
+    let root = tree(
+        "fingerprints",
+        &[
+            (
+                "src/a/A.java",
+                "package a;\npublic class A { int m(int x) { int t = x + 1; return t * 2; } }",
+            ),
+            (
+                "src/a/Calc.class.st",
+                "Class { #name : #Calc, #superclass : #Object, #package : 'App' }\nCalc >> twice: x [ ^ x * 2 ]\n",
+            ),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    let cache = root.join("frag-cache");
+    let off = BuildOptions {
+        scip: false,
+        fragment_cache_dir: Some(cache.clone()),
+        ..offline()
+    };
+    let on = BuildOptions {
+        fingerprints: true,
+        ..off.clone()
+    };
+    assert!(!BuildOptions::default().fingerprints);
+    let has_fp = |b: &crate::Build, name: &str| {
+        b.model
+            .entities()
+            .find(|e| e.name() == name)
+            .is_some_and(|e| e.props().contains_key(model_core::FINGERPRINT_PROP))
+    };
+
+    let first_off = build(&root, &off, &|_| {}).unwrap();
+    assert!(!has_fp(&first_off, "m") && !has_fp(&first_off, "twice:"));
+    // The fingerprint build does not reuse the cache filled without them.
+    let first_on = build(&root, &on, &|_| {}).unwrap();
+    assert_eq!(first_on.fragments.reused, 0);
+    assert!(has_fp(&first_on, "m") && has_fp(&first_on, "A"));
+    assert!(has_fp(&first_on, "twice:") && has_fp(&first_on, "Calc"));
+    // Both are then served from their own entries, with the same models.
+    let second_on = build(&root, &on, &|_| {}).unwrap();
+    assert_eq!(second_on.fragments.extracted, 0);
+    assert_eq!(json(&first_on), json(&second_on));
+    let second_off = build(&root, &off, &|_| {}).unwrap();
+    assert_eq!(second_off.fragments.extracted, 0);
+    assert_eq!(json(&first_off), json(&second_off));
+    assert!(!json(&second_off).contains("src.fp"));
+    // The incremental build honours the option.
+    let inc = crate::IncrementalBuild::new(&root, on, &|_| {}).unwrap();
+    assert!(has_fp(inc.build(), "m"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A rust-analyzer index of `(path, [(fn name, line, source line length)])`
+/// functions, each defined on one line of its file.
+/// One function: name, line, length of that line.
+type RustFn<'a> = (&'a str, i32, i32);
+
+fn write_rust_index(dir: &Path, files: &[(&str, &[RustFn])]) {
+    let mut idx = Index::new();
+    let mut meta = scip::types::Metadata::new();
+    meta.tool_info.mut_or_insert_default().name = "rust-analyzer".into();
+    idx.metadata = protobuf::MessageField::some(meta);
+    for (path, fns) in files {
+        let mut d = Document::new();
+        d.relative_path = (*path).into();
+        for (name, line, len) in *fns {
+            let symbol = format!("rust-analyzer cargo probe 0.1.0 {name}().");
+            let mut o = occ(&symbol, vec![*line, 7, 7 + name.len() as i32], 1);
+            o.enclosing_range = vec![*line, 0, *line, *len];
+            d.occurrences.push(o);
+            let mut info = scip::types::SymbolInformation::new();
+            info.symbol = symbol;
+            info.kind = scip::types::symbol_information::Kind::Function.into();
+            d.symbols.push(info);
+        }
+        idx.documents.push(d);
+    }
+    std::fs::write(dir.join("index.scip"), idx.write_to_bytes().unwrap()).unwrap();
+}
+
+#[test]
+fn incremental_builds_fingerprint_rust_through_the_snapshot() {
+    let a = "pub fn add(a: i32, b: i32) -> i32 { a + b }\n";
+    let b1 = "pub fn same(a: i32, b: i32) -> i32 { a + b }\n";
+    let b2 = "pub fn same(a: i32, b: i32) -> i32 { a + b }\npub fn sub(a: i32, b: i32) -> i32 { a - b }\n";
+    let root = tree(
+        "rust-fp-inc",
+        &[
+            ("Cargo.toml", "[package]\nname = \"probe\"\n"),
+            ("src/a.rs", a),
+            ("src/b.rs", b1),
+            (".gitignore", "*.scip\n"),
+        ],
+    );
+    sh_git(&root, &["init", "-q"]);
+    let len = |s: &str| s.lines().next().unwrap().len() as i32;
+    write_rust_index(
+        &root,
+        &[
+            ("src/a.rs", &[("add", 0, len(a))]),
+            ("src/b.rs", &[("same", 0, len(b1))]),
+        ],
+    );
+    let on = BuildOptions {
+        fingerprints: true,
+        ..offline()
+    };
+    let fp = |b: &crate::Build, name: &str| {
+        b.model
+            .entities()
+            .find(|e| e.name() == name)
+            .and_then(|e| e.props().get(model_core::FINGERPRINT_PROP).cloned())
+    };
+    let one_shot = build(&root, &on, &|_| {}).unwrap();
+    assert!(fp(&one_shot, "add").is_some());
+
+    let mut inc = crate::IncrementalBuild::new(&root, on.clone(), &|_| {}).unwrap();
+    assert_eq!(json(inc.build()), json(&one_shot));
+    assert_eq!(fp(inc.build(), "add"), fp(inc.build(), "same"));
+
+    // Only b.rs changes (a function is added); a.rs is not lexed again.
+    std::fs::write(root.join("src/b.rs"), b2).unwrap();
+    write_rust_index(
+        &root,
+        &[
+            ("src/a.rs", &[("add", 0, len(a))]),
+            (
+                "src/b.rs",
+                &[
+                    ("same", 0, len(b1)),
+                    ("sub", 1, len(b2.lines().nth(1).unwrap())),
+                ],
+            ),
+        ],
+    );
+    let update = inc.update(&|_| {}).unwrap();
+    assert!(update.rebuilt);
+    assert!(update.enrichments.reused >= 1, "{:?}", update.enrichments);
+    assert!(fp(inc.build(), "sub").is_some());
+    assert_ne!(fp(inc.build(), "sub"), fp(inc.build(), "add"));
+    let fresh = build(&root, &on, &|_| {}).unwrap();
+    assert_eq!(json(inc.build()), json(&fresh));
+
+    // Without the option, nothing is fingerprinted.
+    let off = crate::IncrementalBuild::new(&root, offline(), &|_| {}).unwrap();
+    assert!(fp(off.build(), "add").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn refactor_profiles_collects_every_bundled_language() {
+    let ids: Vec<&str> = crate::refactor_profiles().iter().map(|(l, _)| *l).collect();
+    assert_eq!(ids, ["java", "typescript", "python", "rust", "pharo"]);
+    for (language, json) in crate::refactor_profiles() {
+        let value: serde_json::Value = serde_json::from_str(json).expect("profile JSON");
+        assert_eq!(value["language"], language);
+    }
+}

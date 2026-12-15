@@ -26,13 +26,18 @@ Usage:
   model build <root> [--out <model.json|->] [--reindex never|if-missing|if-stale|always]
                      [--no-scip] [--no-cache] [--from-cache] [--scope <path> ...]
                      [--languages <lang> ...] [--index-command LANGUAGE=COMMAND ...]
-                     [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--quiet] [--json] [--pretty]
+                     [--index-dir <dir>] [--fragment-cache <dir>] [--match-limit <n>] [--fingerprints] [--quiet] [--json] [--pretty]
   model query <model.json> [--key <key>] [--kind <kind>] [--name <substring>]
                            [--file <substring>] [--relation <kind> ...]
                            [--direction in|out|both] [--limit <n>] [--pretty]
   model context <model.json> --key <key> [--relation <kind> ...] [--limit <n>] [--pretty]
   model impact <model.json> --seed <key> ... [--direction callers|callees|both]
                             [--depth <n>] [--kinds <kind,kind>] [--limit <n>] [--pretty]
+  model diff <before> <after> [--limit <n>] [--pretty]
+  model refactorings <before> <after> [--limit <n>] [--pretty] [--op <id> ...]
+                     [--min-confidence exact|likely|low] [--profiles <file.json> ...]
+  model apply <before> <refactor.json|after> [--step <id> ...] --out <model.bin|model.json|->
+              [--format json|binary] [--profiles <file.json> ...] [--pretty]
   model analysis <model.json> <metrics|code-metrics|cycles|unused|degrees>
                  [--kinds <kind,kind>] [--limit <n>] [--pretty]
   model graph projection <model.json> [--out <file|->] [--kinds <kind,kind>]
@@ -49,7 +54,14 @@ Usage:
 
 Kinds are snake_case (`calls`, `references`, `method`, `http.endpoints`...).
 A `--kind` filter matches the archetype or the fine kind of an entity.
-`--limit 0` means no limit. MODEL_TIMING=1 prints load times on stderr.
+`model diff` prints `model.diff/1`: entities matched by normalised key
+(package and version ignored), what was added, removed, changed or only
+shifted, and the relations that differ. `--limit 0` means no limit. MODEL_TIMING=1 prints load times on stderr.
+`model refactorings` prints `model.refactor/1`: the refactoring steps that explain \
+the difference of two models (build both with `--fingerprints` for body-level operators).
+`model apply` replays the steps (all, or the `--step` ones) of a `model.refactor/1` document \
+(from `model refactorings --limit 0`) or of a detection run against `after` on \
+`before`, and writes the rewritten model: a what-if to feed `impact` or `query`.
 `--match-limit <n>` bounds tree-sitter's in-progress query matches
 (unbounded by default): 1024 keeps very deep expressions from going
 quadratic, at the cost of a few name-resolved relations in such files.
@@ -65,6 +77,9 @@ fn main() -> Result<()> {
         "query" => commands::query(&mut args),
         "context" => commands::context(&mut args),
         "impact" => commands::impact(&mut args),
+        "diff" => commands::diff(&mut args),
+        "refactorings" => commands::refactorings(&mut args),
+        "apply" => commands::apply(&mut args),
         "analysis" => commands::analysis(&mut args),
         "graph" => commands::graph(&mut args),
         "-h" | "--help" | "help" => {

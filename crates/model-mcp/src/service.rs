@@ -82,6 +82,37 @@ fn load_saved(path: &Path) -> Result<Option<(Model, String)>> {
     Ok(Some((model, legacy.display().to_string())))
 }
 
+/// Where the steps of [`State::apply`] come from.
+pub enum ApplyFrom<'a> {
+    /// A `model.refactor/1` document.
+    Document(Value),
+    /// A saved model, the state after.
+    After(&'a Path),
+}
+
+/// Impact of the touched entities, asked of [`State::apply`].
+pub struct ApplyImpact {
+    pub depth: Option<usize>,
+    pub limit: usize,
+}
+
+/// Arguments of [`State::apply`].
+pub struct ApplyRequest<'a> {
+    /// A saved base model; the loaded one when `None`.
+    pub base: Option<&'a Path>,
+    pub source: ApplyFrom<'a>,
+    /// Step ids; all when empty.
+    pub steps: &'a [String],
+    pub impact: Option<ApplyImpact>,
+    /// Replace the loaded model by the rewritten one.
+    pub replace_loaded: bool,
+}
+
+/// Labels of a base-against-loaded comparison.
+fn labels(base: &Path, inner: &Inner) -> (Option<String>, Option<String>) {
+    (Some(base.display().to_string()), Some(inner.origin.clone()))
+}
+
 impl State {
     /// Loads the saved model (binary or JSON) at startup, falling back to a
     /// legacy `model.json` beside it. With none but a source root, builds it
@@ -243,6 +274,102 @@ impl State {
             analysis: name,
             result: api::analysis(model, name, kinds, limit)?,
         })
+    }
+
+    /// `model.diff/1` of the saved model at `base` against the loaded one.
+    pub fn diff(&self, base: &Path, limit: usize) -> Result<Value> {
+        let before = load::model(base)?;
+        let inner = self
+            .inner
+            .read()
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let after = inner
+            .model
+            .as_ref()
+            .context("no model loaded: run model_rebuild (or start with --model/--root)")?;
+        Ok(api::diff_json(&before, after, labels(base, &inner), limit))
+    }
+
+    /// `model.refactor/1` of the saved model at `base` against the loaded one.
+    pub fn refactorings(
+        &self,
+        base: &Path,
+        options: &api::RefactoringOptions<'_>,
+    ) -> Result<Value> {
+        let before = load::model(base)?;
+        let inner = self
+            .inner
+            .read()
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let after = inner
+            .model
+            .as_ref()
+            .context("no model loaded: run model_rebuild (or start with --model/--root)")?;
+        api::refactorings_json(&before, after, labels(base, &inner), options)
+    }
+
+    /// What-if: the model `base` (a saved one, or the loaded one when `None`)
+    /// with refactoring steps applied. The steps come from `source`: a
+    /// `model.refactor/1` document (with edits, not cut by a limit) or the
+    /// path of an after model, refactorings being detected against `base`.
+    /// `steps` selects step ids (all when empty). Returns the summary of the
+    /// rewritten model and, with `impact`, the impact of the touched entities.
+    /// The loaded model is replaced only when `replace_loaded` is set.
+    pub fn apply(&self, request: &ApplyRequest<'_>) -> Result<Value> {
+        let after_model = match &request.source {
+            ApplyFrom::After(path) => Some(load::model(path)?),
+            ApplyFrom::Document(_) => None,
+        };
+        let source = match (&request.source, &after_model) {
+            (ApplyFrom::Document(doc), _) => api::ApplySource::Document(doc),
+            (ApplyFrom::After(_), Some(m)) => api::ApplySource::After(m),
+            (ApplyFrom::After(_), None) => bail!("after model not loaded"),
+        };
+        let saved = request.base.map(load::model).transpose()?;
+        let (applied, origin) = {
+            let inner = self
+                .inner
+                .read()
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let base = match &saved {
+                Some(m) => m,
+                None => inner
+                    .model
+                    .as_ref()
+                    .context("no model loaded: run model_rebuild (or start with --model/--root)")?,
+            };
+            let origin = match request.base {
+                Some(p) => p.display().to_string(),
+                None => inner.origin.clone(),
+            };
+            (api::apply(base, source, request.steps)?, origin)
+        };
+        let mut out = api::apply_summary(&applied);
+        if let Some(opts) = &request.impact {
+            out["impact"] = if applied.touched.is_empty() {
+                Value::Null
+            } else {
+                serde_json::to_value(api::impact(
+                    &applied.model,
+                    &applied.touched,
+                    Direction::Both,
+                    opts.depth,
+                    Vec::new(),
+                    opts.limit,
+                )?)?
+            };
+        }
+        out["base"] = json!(origin);
+        out["replaced_loaded"] = json!(request.replace_loaded);
+        if request.replace_loaded {
+            let mut inner = self
+                .inner
+                .write()
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            inner.model = Some(applied.model);
+            inner.origin = format!("{origin} with {} step(s) applied", applied.applied.len());
+        }
+        Ok(out)
     }
 
     /// Shortest dependency path between two entities, with explicit keys.
@@ -426,7 +553,7 @@ mod tests {
     use model_core::{EntityKind, ModelBuilder, Provenance, Range, RelationKind};
     use model_factory::BuildOptions;
 
-    use super::{Config, State};
+    use super::{ApplyFrom, ApplyImpact, ApplyRequest, Config, State};
 
     const A: &str = "model java . . p/A#a().";
     const B: &str = "model java . . p/B#b().";
@@ -582,6 +709,140 @@ mod tests {
         assert_eq!(projection["schema"], serde_json::json!("model.graph/1"));
         let report = fs::read_to_string(&report_path).expect("report file");
         assert!(report.contains("# Model graph report"), "{report}");
+    }
+
+    #[test]
+    fn diff_and_refactorings_compare_a_saved_base_with_the_loaded_model() {
+        let fx = Fixture::new();
+        // Base: the fixture itself; loaded: a model where `b` lost its caller.
+        let mut builder = ModelBuilder::new();
+        builder.entity(A, EntityKind::Method, "a");
+        let current = fx.dir.join("current.json");
+        fs::write(
+            &current,
+            serde_json::to_vec(&builder.build()).expect("serialise"),
+        )
+        .expect("write");
+        let state = State::new(Config {
+            model_path: current,
+            root: None,
+            build: BuildOptions::default(),
+        })
+        .expect("load");
+        let base = fx.dir.join("model.json");
+
+        let diff = state.diff(&base, 100).expect("diff");
+        assert_eq!(diff["schema"], serde_json::json!("model.diff/1"), "{diff}");
+        let report = state
+            .refactorings(&base, &model_cli::api::RefactoringOptions::default())
+            .expect("refactorings");
+        assert_eq!(
+            report["schema"],
+            serde_json::json!("model.refactor/1"),
+            "{report}"
+        );
+
+        let bad = model_cli::api::RefactoringOptions {
+            ops: &["nope".to_string()],
+            ..Default::default()
+        };
+        assert!(state.refactorings(&base, &bad).is_err());
+        assert!(state.diff(&fx.dir.join("missing.json"), 10).is_err());
+    }
+
+    #[test]
+    fn apply_a_rename_what_if_without_touching_the_loaded_model() {
+        use model_treesitter::{ExtractOptions, extract_sources};
+        let ts = |class: &str| {
+            let body = format!(
+                "export class {class} {{\n  load() {{ return 1; }}\n  get() {{ return 2; }}\n}}\n"
+            );
+            let mut b = ModelBuilder::new();
+            extract_sources(
+                &mut b,
+                &[("src/s.ts", body.as_str())],
+                &ExtractOptions::default(),
+            )
+            .expect("extract");
+            b.build()
+        };
+        let fx = Fixture::new();
+        let write = |name: &str, model: &model_core::Model| {
+            let path = fx.dir.join(name);
+            fs::write(&path, serde_json::to_vec(model).expect("ser")).expect("write");
+            path
+        };
+        let before = write("before.json", &ts("Alpha"));
+        let after = write("after.json", &ts("Omega"));
+        let state = State::new(Config {
+            model_path: before,
+            root: None,
+            build: BuildOptions::default(),
+        })
+        .expect("load");
+        let has = |name: &str| {
+            state
+                .query(None, None, Some(name), None, Vec::new(), None, 10)
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+        };
+
+        let request = |replace_loaded, impact: bool| ApplyRequest {
+            base: None,
+            source: ApplyFrom::After(&after),
+            steps: &[],
+            impact: impact.then_some(ApplyImpact {
+                depth: None,
+                limit: 10,
+            }),
+            replace_loaded,
+        };
+        let out = state.apply(&request(false, true)).expect("apply");
+        assert_eq!(out["applied"].as_array().map(Vec::len), Some(1), "{out}");
+        assert!(
+            out["touched"].as_array().is_some_and(|t| !t.is_empty()),
+            "{out}"
+        );
+        assert!(out.get("impact").is_some(), "{out}");
+        assert_eq!(out["replaced_loaded"], false);
+        assert!(
+            has("Alpha") && !has("Omega"),
+            "loaded model must be unchanged"
+        );
+
+        // The same steps from a report document (no limit, so edits are there).
+        let doc = model_cli::api::refactorings_json(
+            &model_cli::load::model(&fx.dir.join("before.json")).expect("before"),
+            &model_cli::load::model(&after).expect("after"),
+            (None, None),
+            &model_cli::api::RefactoringOptions::default(),
+        )
+        .expect("report");
+        let from_doc = ApplyRequest {
+            source: ApplyFrom::Document(doc.clone()),
+            ..request(false, false)
+        };
+        let out = state.apply(&from_doc).expect("apply document");
+        assert_eq!(out["applied"].as_array().map(Vec::len), Some(1), "{out}");
+        // Replacing the loaded model.
+        let out = state.apply(&request(true, false)).expect("apply");
+        assert_eq!(out["replaced_loaded"], true, "{out}");
+        assert!(
+            has("Omega") && !has("Alpha"),
+            "loaded model must be replaced"
+        );
+
+        // A step id that does not exist is an error.
+        let ids = ["nope".to_string()];
+        let mut bad = request(false, false);
+        bad.steps = &ids;
+        assert!(state.apply(&bad).is_err());
+        // A document of another schema is an error.
+        let doc = ApplyRequest {
+            source: ApplyFrom::Document(serde_json::json!({"schema": "x"})),
+            ..request(false, false)
+        };
+        assert!(state.apply(&doc).is_err());
     }
 
     #[test]

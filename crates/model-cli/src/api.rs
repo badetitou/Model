@@ -22,6 +22,93 @@ pub use crate::graph::{
     GraphSummary, HopOut, NeighborOut, NodeRefOut, ReportOptions, SiteOut,
 };
 
+/// `model.diff/1` of two models (the CLI's `model diff`), at most `limit`
+/// items per list (`0` = all).
+pub fn diff_json(
+    before: &Model,
+    after: &Model,
+    labels: (Option<String>, Option<String>),
+    limit: usize,
+) -> Value {
+    model_diff::diff(before, after, &model_diff::DiffOptions::default())
+        .with_labels(labels.0, labels.1)
+        .to_json(limit)
+}
+
+/// Options of [`refactorings_json`], mirroring `model refactorings`.
+#[derive(Default)]
+pub struct RefactoringOptions<'a> {
+    /// Operator ids to run; empty runs every operator.
+    pub ops: &'a [String],
+    /// `exact`, `likely` or `low` (default).
+    pub min_confidence: Option<&'a str>,
+    /// Items per list (`0` = all).
+    pub limit: usize,
+}
+
+/// `model.refactor/1` of two models with the bundled profiles (the CLI's
+/// `model refactorings`).
+pub fn refactorings_json(
+    before: &Model,
+    after: &Model,
+    labels: (Option<String>, Option<String>),
+    options: &RefactoringOptions<'_>,
+) -> Result<Value> {
+    let engine_options = model_refactor::Options::from_args(options.ops, options.min_confidence)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let engine = bundled_engine()?.with_options(engine_options);
+    let mut report = engine.run(before, after);
+    report.before_label = labels.0;
+    report.after_label = labels.1;
+    Ok(report.to_json(options.limit))
+}
+
+/// An engine with the bundled language profiles.
+fn bundled_engine() -> Result<model_refactor::Engine> {
+    let sources: Vec<&str> = model_factory::refactor_profiles()
+        .into_iter()
+        .map(|(_, json)| json)
+        .collect();
+    Ok(model_refactor::Engine::new(
+        model_refactor::Profiles::from_json_strs(&sources)?,
+    ))
+}
+
+/// Where the steps of [`apply`] come from.
+pub enum ApplySource<'a> {
+    /// A `model.refactor/1` document (detected with no limit, with edits).
+    Document(&'a Value),
+    /// The model after: refactorings are detected (bundled profiles) first.
+    After(&'a Model),
+}
+
+/// What-if (the CLI's `model apply`): `before` with the selected steps
+/// (all when `steps` is empty) applied.
+pub fn apply(
+    before: &Model,
+    source: ApplySource<'_>,
+    steps: &[String],
+) -> Result<model_refactor::Applied> {
+    let all = match source {
+        ApplySource::Document(doc) => model_refactor::StepEdits::of_document(doc)?,
+        ApplySource::After(after) => {
+            model_refactor::StepEdits::of_report(&bundled_engine()?.run(before, after))
+        }
+    };
+    Ok(model_refactor::apply_selected(before, &all, steps)?)
+}
+
+/// Counts of an applied model with the steps applied and the touched keys.
+pub fn apply_summary(applied: &model_refactor::Applied) -> Value {
+    json!({
+        "applied": applied.applied,
+        "entities": applied.model.entity_count(),
+        "relations": applied.model.relation_count(),
+        "sites": applied.model.site_count(),
+        "touched": applied.touched,
+    })
+}
+
 /// Thin wrapper around [`crate::graph::projection`], for callers of `model_cli::api`.
 pub fn projection(model: &Model, options: &GraphOptions) -> GraphProjection {
     crate::graph::projection(model, options)

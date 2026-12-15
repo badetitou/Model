@@ -30,7 +30,13 @@ use model_link::{LinkOptions, LinkStats, Unmapped};
 use model_scip::ScipIndex;
 use serde::Deserialize;
 
+mod fingerprint;
+mod lex;
 mod symbol;
+
+pub use fingerprint::{
+    Prepared, fingerprint, fingerprint_prepared, fingerprint_with, prepare_source,
+};
 
 #[cfg(test)]
 mod tests;

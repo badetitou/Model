@@ -29,7 +29,10 @@ pub enum RelationKind {
 
 /// One byte per occurrence site, stored beside the range. Bits combine
 /// (`READ | WRITE` for `x += 1`); unknown bits are preserved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
 pub struct SiteFlags(pub u8);
 
 impl SiteFlags {

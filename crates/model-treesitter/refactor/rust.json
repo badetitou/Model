@@ -1,0 +1,26 @@
+{
+  "language": "rust",
+  "version": 2,
+  "keys": {
+    "ordinal": true,
+    "normalise_impl_generics": true,
+    "ignore_package": true,
+    "ignore_kinds": []
+  },
+  "roles": {
+    "member_container": [
+      { "kind": "rust.impl", "attached_to_type": true }
+    ],
+    "type": [],
+    "parameter": [],
+    "local": []
+  },
+  "signature": { "source": "none" },
+  "props": {
+    "annotations": null,
+    "modifiers": null,
+    "move_props": []
+  },
+  "reflective": { "rename": false, "move-member": false },
+  "operators": {}
+}
