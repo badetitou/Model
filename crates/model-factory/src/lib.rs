@@ -515,20 +515,29 @@ fn build_inner(
             FragmentCache::for_repo(root, app)
         });
     // One walk for every grammar: both passes and the Java enricher share it.
-    let listed = if grammar_langs.is_empty() {
+    // An override of an indexed Rust file falls back to tree-sitter (its
+    // index document is stale), so the walk must see `.rs` files then.
+    let mut listing_langs = grammar_langs.clone();
+    if memory.as_deref().is_some_and(|s| s.has_overrides())
+        && indexed.contains("rust")
+        && has_grammar("rust")
+    {
+        listing_langs.push("rust".into());
+    }
+    let listed = if listing_langs.is_empty() {
         Vec::new()
     } else {
         model_treesitter::source_files(
             root,
             &ExtractOptions {
                 relations: false,
-                languages: Some(grammar_langs.clone()),
+                languages: Some(listing_langs.clone()),
                 ..ExtractOptions::default()
             },
         )?
     };
     let listed = match memory.as_deref() {
-        Some(state) if !grammar_langs.is_empty() => state.overlay_listing(listed),
+        Some(state) if !listing_langs.is_empty() => state.overlay_listing(listed),
         _ => listed,
     };
     // The Java enricher reads and parses the sources again: that needs no

@@ -284,7 +284,7 @@ mod tests {
                 },
             );
         }
-        ix.documents.push(doc);
+        ix.documents.push(std::sync::Arc::new(doc));
         let (mut b, _) = crate::build(&ix);
         let n = fingerprint_with(&mut b, &ix, &|_| Some(src.to_string()));
         assert_eq!(n, 4);
@@ -319,7 +319,7 @@ mod tests {
         let mut ix = ScipIndex::default();
         let id = ix.intern("rust-analyzer cargo probe 0.1.0 b().").unwrap();
         let name = at + 3;
-        ix.documents.push(ScipDocument {
+        ix.documents.push(std::sync::Arc::new(ScipDocument {
             relative_path: "src/lib.rs".into(),
             language: "rust".into(),
             encoding,
@@ -329,7 +329,7 @@ mod tests {
                 enclosing: Some(Range::new(0, col(at), 0, col(src.trim_end().len()))),
             }],
             ..ScipDocument::default()
-        });
+        }));
         ix.symbols.insert(
             id,
             ScipSymbol {

@@ -47,7 +47,7 @@ fn index() -> ScipIndex {
             },
         );
     }
-    ix.documents.push(doc);
+    ix.documents.push(std::sync::Arc::new(doc));
 
     let mut main = ScipDocument {
         relative_path: "src/main.rs".into(),
@@ -63,7 +63,7 @@ fn index() -> ScipIndex {
             read: false,
         });
     }
-    ix.documents.push(main);
+    ix.documents.push(std::sync::Arc::new(main));
     ix
 }
 

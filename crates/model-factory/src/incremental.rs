@@ -235,6 +235,9 @@ impl IncrementalBuild {
         state.refresh_indexes = false;
         for (path, content) in &overlay {
             match content {
+                Some(bytes) if self.is_head_content(path, bytes) => {
+                    // Same bytes as the head: its retained facts apply as they are.
+                }
                 Some(bytes) => {
                     // Deterministic (fixed-key hasher): only compared for equality.
                     let mut h = std::hash::DefaultHasher::new();
@@ -255,17 +258,25 @@ impl IncrementalBuild {
                 .map(|(p, _)| p.clone())
                 .collect()
         };
-        let (reparsed, removed) = (report_files(true), report_files(false));
-        let unsupported: Vec<String> = overlay
-            .keys()
-            .filter(|p| p.ends_with(".st"))
-            .cloned()
-            .collect();
+        let removed = report_files(false);
+        let supplied = report_files(true);
         state.overlay = overlay;
         // Never run an indexer for a what-if model: reuse what is on disk.
         let mut opts = self.opts.clone();
         opts.index.reindex = index::Reindex::Never;
         let build = build_inner(&self.root, &opts, progress, Some(&mut state))?;
+        // What a frontend really read: Pharo files come from disk, and a Rust
+        // file under a rust-analyzer index needs the `rust` grammar.
+        let reparsed: Vec<String> = supplied
+            .iter()
+            .filter(|p| state.overlay_parsed.contains(*p))
+            .cloned()
+            .collect();
+        let unsupported: Vec<String> = supplied
+            .iter()
+            .filter(|p| p.ends_with(".st") || (p.ends_with(".rs") && !reparsed.contains(p)))
+            .cloned()
+            .collect();
         Ok(Overridden {
             report: OverrideReport {
                 reparsed,
@@ -277,6 +288,17 @@ impl IncrementalBuild {
             },
             model: build.model,
         })
+    }
+
+    /// Whether `bytes` are what the head build read for `path`: equal to the
+    /// file on disk, which still has the head's blob id.
+    fn is_head_content(&self, path: &str, bytes: &[u8]) -> bool {
+        let Some(head) = self.state.inputs.get(path) else {
+            return false;
+        };
+        std::fs::read(self.root.join(path)).is_ok_and(|disk| disk == bytes)
+            && index::blob_ids(&self.root, &[path.to_string()])
+                .is_ok_and(|ids| ids.first() == Some(head))
     }
 
     fn apply(
@@ -351,6 +373,8 @@ pub(crate) struct BuildState {
     pub(crate) overlay: Overlay,
     /// Overridden files whose SCIP documents were dropped (stale facts).
     pub(crate) overlay_dropped: BTreeSet<String>,
+    /// Overridden files a frontend read (parsed or taken from retained facts).
+    overlay_parsed: BTreeSet<String>,
     used_indexes: BTreeSet<PathBuf>,
     enrichments: treesitter::LoadStats,
     pub(crate) refresh_indexes: bool,
@@ -617,6 +641,9 @@ impl BuildState {
                 }
             };
             self.used.insert(path.clone());
+            if self.overrides(path) {
+                self.overlay_parsed.insert(path.clone());
+            }
             selected.push(fragment);
         }
         Ok((

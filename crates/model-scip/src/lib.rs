@@ -33,7 +33,8 @@ impl SymbolId {
 
 #[derive(Debug, Clone, Default)]
 pub struct ScipIndex {
-    pub documents: Vec<ScipDocument>,
+    /// Shared: a trimmed copy of the index (see `model-factory`) copies no document.
+    pub documents: Vec<Arc<ScipDocument>>,
     /// From documents' symbol infos and `external_symbols`.
     pub symbols: HashMap<SymbolId, ScipSymbol>,
     /// Every symbol string once, by id: occurrences repeat a few symbols
@@ -199,6 +200,7 @@ impl ScipIndex {
             return;
         }
         for d in &mut self.documents {
+            let d = Arc::make_mut(d);
             d.relative_path = format!("{dir}/{}", d.relative_path);
         }
     }
@@ -639,7 +641,7 @@ fn decode_batch(batch: &mut Vec<Vec<u8>>, out: &mut ScipIndex) -> anyhow::Result
         }
         doc.definitions.shrink_to_fit();
         doc.references.shrink_to_fit();
-        out.documents.push(doc);
+        out.documents.push(Arc::new(doc));
     }
     Ok(())
 }
